@@ -1,0 +1,6 @@
+{
+  "name": "BelajarKu",
+  "description": "Aplikasi produktivitas, to-do list, habit tracker, dan smart study planner bergaya TickTick dengan Pomodoro adaptif dan dukungan PWA.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

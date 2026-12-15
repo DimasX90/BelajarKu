@@ -1,0 +1,385 @@
+import express from 'express';
+import dotenv from 'dotenv';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+
+dotenv.config();
+
+const GEMINI_FALLBACK_ORDER = [
+  'gemini-4-hydrogen',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash-lite',
+] as const;
+
+function getGeminiCandidateModels(preferredModel?: string): string[] {
+  const clean = (preferredModel || '').trim();
+  if ((GEMINI_FALLBACK_ORDER as readonly string[]).includes(clean)) {
+    const idx = (GEMINI_FALLBACK_ORDER as readonly string[]).indexOf(clean);
+    return [
+      clean,
+      ...GEMINI_FALLBACK_ORDER.slice(0, idx),
+      ...GEMINI_FALLBACK_ORDER.slice(idx + 1),
+    ];
+  }
+  return [...GEMINI_FALLBACK_ORDER];
+}
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const app = express();
+app.use(express.json({ limit: '20mb' }));
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY) });
+});
+
+interface IncomingGeminiAttachment {
+  name?: string;
+  mimeType?: string;
+  data?: string;
+  textContent?: string;
+}
+
+type GeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+function getThinkingLevelForModel(modelName: string): ThinkingLevel {
+  return modelName === 'gemini-3.5-flash-lite'
+    ? ThinkingLevel.MINIMAL
+    : ThinkingLevel.LOW;
+}
+
+const STREAM_TTFT_TIMEOUT_MS = 15_000;
+
+app.post('/api/ai/gemini', async (req, res) => {
+  try {
+    const {
+      messages,
+      topic,
+      model,
+      customApiKey,
+      stream,
+    }: {
+      messages?: Array<{
+        role?: string;
+        content?: string;
+        attachments?: IncomingGeminiAttachment[];
+      }>;
+      topic?: string;
+      model?: string;
+      customApiKey?: string;
+      stream?: boolean;
+    } = req.body ?? {};
+
+    const normalizedContents: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
+
+    if (Array.isArray(messages)) {
+      for (const m of messages) {
+        const parts: GeminiPart[] = [];
+
+        if (Array.isArray(m?.attachments)) {
+          for (const att of m.attachments) {
+            const fileName = typeof att?.name === 'string' && att.name.trim() ? att.name.trim() : 'file';
+            if (typeof att?.textContent === 'string' && att.textContent.length > 0) {
+              parts.push({
+                text: `[Lampiran File: ${fileName}]\n${att.textContent.slice(0, 120_000)}`,
+              });
+            } else if (
+              typeof att?.data === 'string' &&
+              att.data.length > 0 &&
+              typeof att?.mimeType === 'string' &&
+              att.mimeType.trim().length > 0
+            ) {
+              parts.push({
+                inlineData: {
+                  mimeType: att.mimeType.trim(),
+                  data: att.data,
+                },
+              });
+            }
+          }
+        }
+
+        const textContent = typeof m?.content === 'string' ? m.content.trim() : '';
+        if (textContent.length > 0) {
+          parts.push({ text: textContent });
+        } else if (parts.length > 0 && m?.role !== 'assistant') {
+          parts.push({
+            text: 'Tolong analisa file yang saya lampirkan ini dan jelaskan poin-poin pentingnya dengan bahasa yang mudah dipahami.',
+          });
+        }
+
+        if (parts.length > 0) {
+          normalizedContents.push({
+            role: m?.role === 'assistant' ? 'model' : 'user',
+            parts,
+          });
+        }
+      }
+    }
+
+    if (normalizedContents.length === 0 && typeof topic === 'string' && topic.trim()) {
+      normalizedContents.push({
+        role: 'user',
+        parts: [{ text: topic.trim() }],
+      });
+    }
+
+    if (normalizedContents.length === 0) {
+      res.status(400).json({ error: 'Pesan atau lampiran file tidak boleh kosong.' });
+      return;
+    }
+
+    const apiKey = (customApiKey && customApiKey.trim()) || process.env.GEMINI_API_KEY || '';
+    if (!apiKey) {
+      res.status(503).json({ error: 'GEMINI_KEY_NOT_CONFIGURED' });
+      return;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const candidateModels = getGeminiCandidateModels(model);
+    const systemInstruction =
+      'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar.';
+
+    if (stream) {
+      res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+
+      let clientDisconnected = false;
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+        }
+      });
+
+      let lastErr: unknown = null;
+      for (const candidate of candidateModels) {
+        if (clientDisconnected) return;
+        const controller = new AbortController();
+        let receivedFirstChunk = false;
+        const ttftTimer = setTimeout(() => {
+          if (!receivedFirstChunk) {
+            controller.abort(new Error(`Timeout TTFT pada ${candidate}`));
+          }
+        }, 10_000);
+
+        try {
+          const responseStream = await ai.models.generateContentStream({
+            model: candidate,
+            contents: normalizedContents,
+            config: {
+              abortSignal: controller.signal,
+              thinkingConfig: { thinkingLevel: getThinkingLevelForModel(candidate) },
+              systemInstruction,
+            },
+          });
+
+          let fullText = '';
+          for await (const chunk of responseStream) {
+            if (clientDisconnected) {
+              clearTimeout(ttftTimer);
+              return;
+            }
+            const chunkText = chunk.text ?? '';
+            if (chunkText) {
+              if (!receivedFirstChunk) {
+                receivedFirstChunk = true;
+                clearTimeout(ttftTimer);
+              }
+              fullText += chunkText;
+              res.write(JSON.stringify({ type: 'chunk', text: chunkText }) + '\n');
+            }
+          }
+          clearTimeout(ttftTimer);
+
+          if (!fullText.trim()) {
+            throw new Error('Respons model kosong');
+          }
+
+          res.write(JSON.stringify({ type: 'done', modelUsed: candidate }) + '\n');
+          res.end();
+          return;
+        } catch (err) {
+          clearTimeout(ttftTimer);
+          lastErr = err;
+          if (receivedFirstChunk) {
+            const message = err instanceof Error ? err.message : 'Koneksi stream terputus.';
+            res.write(JSON.stringify({ type: 'error', error: message }) + '\n');
+            res.end();
+            return;
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+            res.write(JSON.stringify({ type: 'error', error: msg }) + '\n');
+            res.end();
+            return;
+          }
+          continue;
+        }
+      }
+
+      const fallbackMsg =
+        lastErr instanceof Error ? lastErr.message : 'Model Gemini sedang sibuk atau tidak tersedia.';
+      res.write(JSON.stringify({ type: 'error', error: fallbackMsg }) + '\n');
+      res.end();
+      return;
+    }
+
+    let lastErr: unknown = null;
+    for (const candidate of candidateModels) {
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(() => controller.abort(new Error(`Timeout pada ${candidate}`)), 25_000);
+      try {
+        const response = await ai.models.generateContent({
+          model: candidate,
+          contents: normalizedContents,
+          config: {
+            abortSignal: controller.signal,
+            thinkingConfig: { thinkingLevel: getThinkingLevelForModel(candidate) },
+            systemInstruction,
+          },
+        });
+        clearTimeout(timeoutTimer);
+
+        const reply = (response.text ?? '').trim();
+        if (!reply) {
+          throw new Error('Respons model kosong');
+        }
+        res.json({
+          reply,
+          modelUsed: candidate,
+          source: 'gemini',
+        });
+        return;
+      } catch (err) {
+        clearTimeout(timeoutTimer);
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+          throw err;
+        }
+        continue;
+      }
+    }
+
+    throw lastErr || new Error('Model Gemini sedang sibuk atau tidak tersedia.');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Gagal menghubungi Gemini API.';
+    if (!res.headersSent) {
+      res.status(502).json({ error: message });
+    } else {
+      res.end();
+    }
+  }
+});
+
+app.post('/api/ai/groq', async (req, res) => {
+  try {
+    const {
+      apiKey,
+      model,
+      messages,
+    }: {
+      apiKey?: string;
+      model?: string;
+      messages?: { role: string; content: string }[];
+    } = req.body ?? {};
+
+    if (!apiKey || !apiKey.trim()) {
+      res.status(400).json({ error: 'GROQ_KEY_NOT_CONFIGURED' });
+      return;
+    }
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      res.status(400).json({ error: 'Messages wajib diisi.' });
+      return;
+    }
+
+    const chosenModel = (model && model.trim()) || 'openai/gpt-oss-120b';
+
+    const callGroq = async (useJsonFormat: boolean) => {
+      const bodyPayload: Record<string, unknown> = {
+        model: chosenModel,
+        temperature: 0.2,
+        messages,
+      };
+      if (useJsonFormat) {
+        bodyPayload.response_format = { type: 'json_object' };
+      }
+      return fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey.trim()}`,
+        },
+        body: JSON.stringify(bodyPayload),
+      });
+    };
+
+    let response = await callGroq(true);
+    if (!response.ok && response.status === 400) {
+      // Some models reject response_format json_object; retry without it
+      response = await callGroq(false);
+    }
+
+    const textBody = await response.text();
+    if (!response.ok) {
+      res.status(response.status).json({ error: textBody || `Groq HTTP ${response.status}` });
+      return;
+    }
+
+    const data = JSON.parse(textBody);
+    res.json(data);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Gagal menghubungi Groq API.';
+    res.status(502).json({ error: message });
+  }
+});
+
+async function startServer() {
+  const port = Number(process.env.PORT || 3000);
+  const httpServer = http.createServer(app);
+  const isProd = process.env.NODE_ENV === 'production' && fs.existsSync(path.join(__dirname, 'dist'));
+
+  if (!isProd) {
+    const { createServer } = await import('vite');
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    const vite = await createServer({
+      server: {
+        middlewareMode: true,
+        hmr: hmrDisabled ? false : { server: httpServer },
+        ws: hmrDisabled ? false : { server: httpServer },
+        allowedHosts: true,
+      },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.join(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  httpServer.listen(port, '0.0.0.0', () => {
+    console.log(`BelajarKu server running at http://localhost:${port}`);
+  });
+}
+
+startServer();
