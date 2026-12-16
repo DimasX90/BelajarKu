@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Download,
   FileCode2,
   FileText,
   History,
@@ -40,6 +41,12 @@ interface StudyAssistantViewProps {
 interface PendingAttachment {
   meta: ChatAttachment;
   payload: GeminiAttachmentPayload;
+}
+
+interface AttachmentPreviewState {
+  meta: ChatAttachment;
+  dataUrl?: string;
+  textContent?: string;
 }
 
 const MAX_FILES_PER_MESSAGE = 4;
@@ -146,9 +153,9 @@ function prepareImageAttachment(file: File, fallbackMimeType: string): Promise<{
         const srcW = img.width || 1;
         const srcH = img.height || 1;
 
-        // Build crisp thumbnail (<= 240px)
+        // Build crisp preview (<= 640px) so tapped images remain readable even across reloads
         let previewDataUrl: string | undefined;
-        const thumbScale = Math.min(1, 240 / Math.max(srcW, srcH));
+        const thumbScale = Math.min(1, 640 / Math.max(srcW, srcH));
         const thumbCanvas = document.createElement('canvas');
         thumbCanvas.width = Math.max(1, Math.round(srcW * thumbScale));
         thumbCanvas.height = Math.max(1, Math.round(srcH * thumbScale));
@@ -281,16 +288,88 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
   const [isPreparingFiles, setIsPreparingFiles] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [previewAttachment, setPreviewAttachment] = useState<AttachmentPreviewState | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const payloadCacheRef = useRef<Map<string, GeminiAttachmentPayload>>(new Map());
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isLoading, streamingReply]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 128)}px`;
+  }, [input, pendingAttachments.length]);
+
+  useEffect(() => {
+    if (!previewAttachment) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewAttachment(null);
+      }
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [previewAttachment]);
+
+  const openAttachmentPreview = (att: ChatAttachment, directPayload?: GeminiAttachmentPayload) => {
+    const payload = directPayload ?? payloadCacheRef.current.get(att.id);
+    if (payload?.textContent !== undefined) {
+      setPreviewAttachment({
+        meta: att,
+        textContent: payload.textContent,
+      });
+      return;
+    }
+    if (payload?.data) {
+      const mime = payload.mimeType || att.mimeType || 'application/octet-stream';
+      setPreviewAttachment({
+        meta: att,
+        dataUrl: `data:${mime};base64,${payload.data}`,
+      });
+      return;
+    }
+    if (att.previewDataUrl) {
+      setPreviewAttachment({
+        meta: att,
+        dataUrl: att.previewDataUrl,
+      });
+      return;
+    }
+    setPreviewAttachment({ meta: att });
+  };
+
+  const handleDownloadAttachment = (preview: AttachmentPreviewState) => {
+    if (preview.dataUrl) {
+      const link = document.createElement('a');
+      link.href = preview.dataUrl;
+      link.download = preview.meta.name || 'lampiran';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+    if (preview.textContent !== undefined) {
+      const blob = new Blob([preview.textContent], {
+        type: preview.meta.mimeType || 'text/plain;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = preview.meta.name || 'lampiran.txt';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+  };
 
   const processFiles = async (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList);
@@ -523,7 +602,14 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
     }
   };
 
-  const renderAttachmentBadge = (att: ChatAttachment, variant: 'user' | 'pending', onRemove?: () => void) => {
+  const renderAttachmentBadge = (
+    att: ChatAttachment,
+    variant: 'user' | 'pending',
+    options?: {
+      onRemove?: () => void;
+      pendingPayload?: GeminiAttachmentPayload;
+    }
+  ) => {
     const isImage = att.mimeType.startsWith('image/');
     const isCodeOrText = TEXT_EXTENSIONS.has(getFileExtension(att.name)) || att.mimeType.startsWith('text/');
 
@@ -531,31 +617,38 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
       return (
         <div
           key={att.id}
-          className="inline-flex items-center gap-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] pl-2 pr-1.5 py-1.5 max-w-[220px]"
+          className="inline-flex items-center gap-1 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] pl-2 pr-1.5 py-1.5 max-w-[235px]"
         >
-          {isImage && att.previewDataUrl ? (
-            <img
-              src={att.previewDataUrl}
-              alt={att.name}
-              className="w-8 h-8 rounded-lg object-cover shrink-0 border border-[#E5E7EB] dark:border-[#34363C]"
-            />
-          ) : (
-            <div className="w-8 h-8 rounded-lg bg-[#FFF1EE] dark:bg-[#2F1D1B] text-[#DE4C3A] flex items-center justify-center shrink-0">
-              {isCodeOrText ? <FileCode2 className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+          <button
+            type="button"
+            onClick={() => openAttachmentPreview(att, options?.pendingPayload)}
+            aria-label={`Lihat pratinjau ${att.name}`}
+            className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+          >
+            {isImage && att.previewDataUrl ? (
+              <img
+                src={att.previewDataUrl}
+                alt={att.name}
+                className="w-8 h-8 rounded-lg object-cover shrink-0 border border-[#E5E7EB] dark:border-[#34363C]"
+              />
+            ) : (
+              <div className="w-8 h-8 rounded-lg bg-[#FFF1EE] dark:bg-[#2F1D1B] text-[#DE4C3A] flex items-center justify-center shrink-0">
+                {isCodeOrText ? <FileCode2 className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                {att.name}
+              </p>
+              <p className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                {formatFileSize(att.size)}
+              </p>
             </div>
-          )}
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] truncate">
-              {att.name}
-            </p>
-            <p className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-              {formatFileSize(att.size)}
-            </p>
-          </div>
-          {onRemove && (
+          </button>
+          {options?.onRemove && (
             <button
               type="button"
-              onClick={onRemove}
+              onClick={options.onRemove}
               aria-label={`Hapus file ${att.name}`}
               className="p-1 rounded-lg text-[#6B7280] hover:text-[#DE4C3A] hover:bg-white dark:hover:bg-[#1E1F22] cursor-pointer shrink-0"
             >
@@ -567,18 +660,21 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
     }
 
     return (
-      <div
+      <button
         key={att.id}
-        className="flex items-center gap-2.5 rounded-xl bg-black/15 px-2.5 py-2 text-white"
+        type="button"
+        onClick={() => openAttachmentPreview(att)}
+        aria-label={`Lihat pratinjau ${att.name}`}
+        className="w-full flex items-center gap-2.5 rounded-xl bg-black/15 hover:bg-black/25 px-2.5 py-2 text-left text-white transition-colors cursor-pointer"
       >
         {isImage && att.previewDataUrl ? (
           <img
             src={att.previewDataUrl}
             alt={att.name}
-            className="w-11 h-11 rounded-lg object-cover shrink-0 border border-white/25"
+            className="w-12 h-12 rounded-lg object-cover shrink-0 border border-white/25"
           />
         ) : (
-          <div className="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
+          <div className="w-10 h-10 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
             {isImage ? (
               <ImageIcon className="w-4 h-4" />
             ) : isCodeOrText ? (
@@ -590,9 +686,11 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
         )}
         <div className="min-w-0 flex-1">
           <p className="text-xs font-medium truncate">{att.name}</p>
-          <p className="text-[10px] text-white/80 tabular-nums">{formatFileSize(att.size)}</p>
+          <p className="text-[10px] text-white/80 tabular-nums">
+            {formatFileSize(att.size)} · Ketuk untuk lihat
+          </p>
         </div>
-      </div>
+      </button>
     );
   };
 
@@ -822,7 +920,10 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
         {(pendingAttachments.length > 0 || isPreparingFiles) && (
           <div className="flex flex-wrap items-center gap-2 px-1 pt-0.5">
             {pendingAttachments.map((item) =>
-              renderAttachmentBadge(item.meta, 'pending', () => handleRemovePending(item.meta.id))
+              renderAttachmentBadge(item.meta, 'pending', {
+                onRemove: () => handleRemovePending(item.meta.id),
+                pendingPayload: item.payload,
+              })
             )}
             {isPreparingFiles && (
               <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] px-1">
@@ -857,6 +958,7 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
             Pesan untuk Asisten AI
           </label>
           <textarea
+            ref={textareaRef}
             id="assistant-chat-input"
             rows={1}
             value={input}
@@ -865,10 +967,10 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
             onPaste={handlePaste}
             placeholder={
               pendingAttachments.length > 0
-                ? 'Tambahkan instruksi analisa (opsional)...'
+                ? 'Tambah instruksi (opsional)...'
                 : 'Tulis pesan atau unggah file...'
             }
-            className="flex-1 resize-none bg-transparent px-2 py-2 text-sm text-[#1F2329] dark:text-[#F3F4F6] placeholder-[#9CA3AF] focus:outline-none max-h-32"
+            className="flex-1 resize-none bg-transparent px-2 py-2 text-sm text-[#1F2329] dark:text-[#F3F4F6] placeholder-[#9CA3AF] focus:outline-none min-h-[40px] max-h-32 leading-snug"
           />
 
           <button
@@ -881,6 +983,88 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
           </button>
         </div>
       </form>
+
+      {/* Attachment Lightbox / Preview Modal (similar to AI Studio chat) */}
+      {previewAttachment && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 backdrop-blur-sm p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="attachment-preview-title"
+          onClick={() => setPreviewAttachment(null)}
+        >
+          <div
+            className="w-full max-w-lg max-h-[88dvh] flex flex-col rounded-2xl bg-white dark:bg-[#1E1F22] border border-[#E5E7EB] dark:border-[#2E3035] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-[#E5E7EB] dark:border-[#2E3035]">
+              <h2
+                id="attachment-preview-title"
+                className="text-sm sm:text-base font-semibold text-[#1F2329] dark:text-[#F3F4F6] truncate"
+              >
+                {previewAttachment.meta.name}
+              </h2>
+              <div className="flex items-center gap-1 shrink-0">
+                {(previewAttachment.dataUrl || previewAttachment.textContent !== undefined) && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadAttachment(previewAttachment)}
+                    aria-label={`Unduh ${previewAttachment.meta.name}`}
+                    className="p-2 rounded-lg text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] cursor-pointer"
+                  >
+                    <Download className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPreviewAttachment(null)}
+                  aria-label="Tutup pratinjau lampiran"
+                  className="p-2 rounded-lg text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-4 overflow-auto flex-1 flex flex-col items-center justify-center">
+              {previewAttachment.meta.mimeType.startsWith('image/') && previewAttachment.dataUrl ? (
+                <img
+                  src={previewAttachment.dataUrl}
+                  alt={previewAttachment.meta.name}
+                  className="max-w-full max-h-[70dvh] rounded-xl object-contain bg-[#F5F6F8] dark:bg-[#141517]"
+                />
+              ) : previewAttachment.meta.mimeType.startsWith('audio/') && previewAttachment.dataUrl ? (
+                <div className="w-full py-6 space-y-3 text-center">
+                  <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                    {formatFileSize(previewAttachment.meta.size)}
+                  </p>
+                  <audio controls src={previewAttachment.dataUrl} className="w-full" />
+                </div>
+              ) : previewAttachment.meta.mimeType === 'application/pdf' && previewAttachment.dataUrl ? (
+                <iframe
+                  src={previewAttachment.dataUrl}
+                  title={previewAttachment.meta.name}
+                  className="w-full h-[65dvh] rounded-xl border border-[#E5E7EB] dark:border-[#2E3035]"
+                />
+              ) : previewAttachment.textContent !== undefined ? (
+                <pre className="w-full max-h-[65dvh] overflow-auto rounded-xl bg-[#F5F6F8] dark:bg-[#141517] p-3.5 text-xs font-mono text-[#1F2329] dark:text-[#F3F4F6] whitespace-pre-wrap break-words">
+                  {previewAttachment.textContent}
+                </pre>
+              ) : (
+                <div className="py-8 text-center space-y-2">
+                  <FileText className="w-8 h-8 mx-auto text-[#9CA3AF]" />
+                  <p className="text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                    {previewAttachment.meta.name}
+                  </p>
+                  <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] max-w-xs">
+                    Pratinjau penuh file dokumen tersedia pada sesi aktif saat file diunggah ({formatFileSize(previewAttachment.meta.size)}).
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
