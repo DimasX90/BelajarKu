@@ -30,7 +30,7 @@ import {
   parseQuickAddWithAI,
 } from './utils/aiClient';
 import { deleteChatSession, upsertChatSession } from './utils/chatHistory';
-import { playPomodoroChime, triggerHapticPulse } from './utils/audio';
+import { playChecklistCompleteChime, playPomodoroChime, triggerHapticPulse } from './utils/audio';
 import {
   generateHabitId,
   getHabitDailyProgress,
@@ -56,6 +56,7 @@ const THEME_KEY = 'belajarku_theme';
 const SETTINGS_KEY = 'belajarku_ai_settings';
 const PIN_KEY = 'belajarku_pin_pelajar';
 const ACTIVE_PROFILE_KEY = 'belajarku_active_profile';
+const CHECKLIST_SOUND_KEY = 'belajarku_checklist_sound';
 
 function loadJSON<T>(key: string, fallback: T): T {
   try {
@@ -101,6 +102,15 @@ export default function App() {
       return 'dark';
     }
     return 'light';
+  });
+
+  const [checklistSoundEnabled, setChecklistSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(CHECKLIST_SOUND_KEY);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
   });
 
   const [studentPin, setStudentPin] = useState<string>(() => {
@@ -589,6 +599,11 @@ export default function App() {
   };
 
   const handleToggleTaskComplete = (taskId: string) => {
+    const target = tasks.find((t) => t.id === taskId);
+    if (target && !target.completed) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+    }
+
     setTasks((prev) =>
       prev.map((t) =>
         t.id === taskId
@@ -656,6 +671,10 @@ export default function App() {
       getHabitDailyProgress(nextHabit, dateKey).isDone &&
       !getHabitDailyProgress(targetHabit, dateKey).isDone;
 
+    if (toggledOn) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+    }
+
     setHabits((prev) => prev.map((h) => (h.id === habitId ? nextHabit : h)));
 
     if (toggledOn && dateKey === getLocalDateKey()) {
@@ -670,6 +689,12 @@ export default function App() {
     const prevProg = getHabitDailyProgress(targetHabit, dateKey);
     const nextHabit = toggleHabitSlotCompletion(targetHabit, dateKey, slotId);
     const nextProg = getHabitDailyProgress(nextHabit, dateKey);
+
+    const wasSlotDone = prevProg.completedSlotIds.includes(slotId);
+    const isSlotNowDone = nextProg.completedSlotIds.includes(slotId);
+    if (!wasSlotDone && isSlotNowDone) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+    }
 
     setHabits((prev) => prev.map((h) => (h.id === habitId ? nextHabit : h)));
 
@@ -689,6 +714,10 @@ export default function App() {
     const prevProg = getHabitDailyProgress(targetHabit, dateKey);
     const nextHabit = stepHabitDailyCount(targetHabit, dateKey, delta);
     const nextProg = getHabitDailyProgress(nextHabit, dateKey);
+
+    if (delta > 0 && nextProg.count > prevProg.count) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+    }
 
     setHabits((prev) => prev.map((h) => (h.id === habitId ? nextHabit : h)));
 
@@ -1057,6 +1086,19 @@ export default function App() {
                   onLockStudentProfile={handleLockStudentProfile}
                   theme={theme}
                   onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                  checklistSoundEnabled={checklistSoundEnabled}
+                  onToggleChecklistSound={() => {
+                    const next = !checklistSoundEnabled;
+                    setChecklistSoundEnabled(next);
+                    try {
+                      localStorage.setItem(CHECKLIST_SOUND_KEY, String(next));
+                    } catch {
+                      // ignore
+                    }
+                    if (next) {
+                      playChecklistCompleteChime(true);
+                    }
+                  }}
                   onNotify={notify}
                 />
               )}

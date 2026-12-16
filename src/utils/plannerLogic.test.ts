@@ -4,6 +4,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import {
   buildGoogleCalendarUrl,
   buildHabitLogRows,
+  buildLiveLocalTimeContext,
   calculateDailyHabitLoadingProgress,
   calculateHabitStats,
   calculatePomodoroPlan,
@@ -26,6 +27,7 @@ import {
   isHabitScheduledOnDate,
   isTaskUpcoming,
   parseQuickAddLocally,
+  reconcileQuickAddDueDateTime,
   sanitizeNumericInput,
   stepHabitDailyCount,
   toggleHabitSlotCompletion,
@@ -479,6 +481,31 @@ test('multi-count worship habit tracks slots incrementally, syncs completedDates
   assert.match(ics, /SUMMARY:Sholat 5 Waktu: Isya/);
   assert.match(ics, /RRULE:FREQ=DAILY/);
   assert.match(ics, /TRIGGER:PT0S/);
+});
+
+test('buildLiveLocalTimeContext and reconcileQuickAddDueDateTime prevent UTC/LLM date drift on Indonesian relative dates', () => {
+  const earlyMorningLocal = new Date(2026, 11, 17, 6, 7, 0); // Kamis, 17 Des 2026 06:07 local
+  const live = buildLiveLocalTimeContext(earlyMorningLocal);
+  assert.equal(live.localDateKey, '2026-12-17');
+  assert.equal(live.tomorrowDateKey, '2026-12-18');
+  assert.equal(live.dayNameFull, 'Kamis');
+  assert.match(live.summary, /Kamis, 17 Desember 2026, pukul 06:07/);
+
+  const localParsed = parseQuickAddLocally('mandi jam 7.00 pagi hari ini', earlyMorningLocal);
+  assert.equal(localParsed.dueDateTime, '2026-12-17T07:00');
+  assert.equal(localParsed.title.toLowerCase(), 'mandi');
+
+  const nightParsed = parseQuickAddLocally('belajar matematika jam 8 malam besok', earlyMorningLocal);
+  assert.equal(nightParsed.dueDateTime, '2026-12-18T20:00');
+
+  // Even if Groq AI mistakenly outputs yesterday's UTC date 2026-12-16, reconcile enforces 2026-12-17
+  const reconciled = reconcileQuickAddDueDateTime(
+    'mandi jam 7.00 pagi hari ini',
+    '2026-12-16T07:00',
+    localParsed.dueDateTime,
+    earlyMorningLocal
+  );
+  assert.equal(reconciled, '2026-12-17T07:00');
 });
 
 

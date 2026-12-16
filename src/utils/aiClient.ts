@@ -6,10 +6,12 @@ import type {
   TaskItem,
 } from '../types/planner';
 import {
+  buildLiveLocalTimeContext,
   calculatePomodoroPlan,
   generateLocalSmartSchedule,
   getGeminiCandidateModels,
   parseQuickAddLocally,
+  reconcileQuickAddDueDateTime,
 } from './plannerLogic';
 
 const VALID_CATEGORIES: TaskCategory[] = [
@@ -112,13 +114,12 @@ export async function parseQuickAddWithAI(
   }
 
   try {
-    const todayStr = new Date().toISOString().slice(0, 16);
+    const liveTime = buildLiveLocalTimeContext();
     const data = await callGroqAPI(settings, [
       {
         role: 'system',
         content:
-          'Ekstrak detail tugas belajar dari teks Bahasa Indonesia menjadi JSON valid (hanya JSON, tanpa teks lain): { "title": string, "category": "Matematika"|"IPA / Sains"|"Bahasa"|"Pemrograman"|"Sejarah"|"Umum", "priority": "High"|"Medium"|"Low", "durationMinutes": number, "dueDateTime": "YYYY-MM-DDTHH:mm" }. Waktu sekarang: ' +
-          todayStr,
+          `Ekstrak detail tugas dari teks Bahasa Indonesia menjadi JSON valid (hanya JSON, tanpa teks lain): { "title": string, "category": "Matematika"|"IPA / Sains"|"Bahasa"|"Pemrograman"|"Sejarah"|"Umum", "priority": "High"|"Medium"|"Low", "durationMinutes": number, "dueDateTime": "YYYY-MM-DDTHH:mm" }. WAJIB ikuti kalender lokal berikut (jangan pakai waktu UTC atau tanggal lain): ${liveTime.summary} Jika disebut "hari ini", gunakan ${liveTime.localDateKey}. Jika "besok", gunakan ${liveTime.tomorrowDateKey}. Jika "lusa", gunakan ${liveTime.dayAfterDateKey}.`,
       },
       { role: 'user', content: rawText },
     ]);
@@ -139,10 +140,11 @@ export async function parseQuickAddWithAI(
       typeof parsed.durationMinutes === 'number' && parsed.durationMinutes >= 5
         ? Math.min(240, Math.round(parsed.durationMinutes))
         : localResult.durationMinutes;
-    const dueDateTime =
-      typeof parsed.dueDateTime === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(parsed.dueDateTime)
-        ? parsed.dueDateTime.slice(0, 16)
-        : localResult.dueDateTime;
+    const dueDateTime = reconcileQuickAddDueDateTime(
+      rawText,
+      parsed.dueDateTime,
+      localResult.dueDateTime
+    );
 
     return {
       title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : localResult.title,
@@ -184,11 +186,12 @@ export async function generateSmartScheduleWithAI(
 
   try {
     const activeTasks = tasks.filter((t) => !t.completed);
+    const liveTime = buildLiveLocalTimeContext();
     const data = await callGroqAPI(settings, [
       {
         role: 'system',
         content:
-          'Urutkan daftar tugas pelajar berdasarkan prioritas, tenggat waktu, dan durasi. Balas HANYA JSON valid: { "schedule": [ { "taskId": string, "order": number, "reason": string (maks 14 kata Bahasa Indonesia), "focusMinutes": 15|25|45, "breakMinutes": 3|5|10 } ] }. Gunakan 15/3 untuk ringan, 25/5 untuk standar, 45/10 untuk berat.',
+          `Urutkan daftar tugas pelajar berdasarkan prioritas, tenggat waktu, dan durasi. ${liveTime.summary} Balas HANYA JSON valid: { "schedule": [ { "taskId": string, "order": number, "reason": string (maks 14 kata Bahasa Indonesia), "focusMinutes": 15|25|45, "breakMinutes": 3|5|10 } ] }. Gunakan 15/3 untuk ringan, 25/5 untuk standar, 45/10 untuk berat.`,
       },
       {
         role: 'user',
@@ -444,8 +447,15 @@ async function callGeminiDirectFromBrowser(
     const onParentAbort = () => modelController.abort(parentSignal?.reason);
     parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
+    const liveTime = buildLiveLocalTimeContext();
     const bodyPayload = JSON.stringify({
-      systemInstruction: { parts: [{ text: GEMINI_SYSTEM_INSTRUCTION }] },
+      systemInstruction: {
+        parts: [
+          {
+            text: `${GEMINI_SYSTEM_INSTRUCTION}\n\nInformasi waktu nyata di perangkat pengguna: ${liveTime.summary}`,
+          },
+        ],
+      },
       contents,
       generationConfig: { temperature: 0.4 },
     });
@@ -625,6 +635,7 @@ export async function chatWithStudyAssistant(
   }, 60_000);
 
   try {
+    const liveTime = buildLiveLocalTimeContext();
     const response = await fetch('/api/ai/gemini', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -634,6 +645,7 @@ export async function chatWithStudyAssistant(
         model: settings.geminiModel || 'gemini-4-hydrogen',
         customApiKey: settings.geminiApiKey?.trim() || undefined,
         stream: Boolean(onChunk),
+        clientTimeContext: liveTime.summary,
       }),
     });
 

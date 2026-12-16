@@ -235,6 +235,181 @@ export function generateLocalSmartSchedule(
   }));
 }
 
+const FULL_WEEKDAY_NAMES_ID = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+const FULL_MONTH_NAMES_ID = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+
+const WEEKDAY_ALIASES: Array<{ pattern: RegExp; day: DayOfWeek }> = [
+  { pattern: /\bminggu\b/i, day: 0 },
+  { pattern: /\bsenin\b/i, day: 1 },
+  { pattern: /\bselasa\b/i, day: 2 },
+  { pattern: /\brabu\b/i, day: 3 },
+  { pattern: /\bkamis\b/i, day: 4 },
+  { pattern: /\bjum['’]?at\b/i, day: 5 },
+  { pattern: /\bsabtu\b/i, day: 6 },
+];
+
+export interface LiveLocalTimeContext {
+  localDateKey: string;
+  localTimeStr: string;
+  localDateTimeStr: string;
+  dayNameFull: string;
+  formattedDateFull: string;
+  tomorrowDateKey: string;
+  dayAfterDateKey: string;
+  upcomingWeekCalendar: string;
+  summary: string;
+}
+
+export function buildLiveLocalTimeContext(now: Date = new Date()): LiveLocalTimeContext {
+  const localDateKey = getLocalDateKey(now);
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const localTimeStr = `${hh}:${mm}`;
+  const localDateTimeStr = `${localDateKey}T${localTimeStr}`;
+  const dayNameFull = FULL_WEEKDAY_NAMES_ID[now.getDay()];
+  const monthName = FULL_MONTH_NAMES_ID[now.getMonth()];
+  const formattedDateFull = `${dayNameFull}, ${now.getDate()} ${monthName} ${now.getFullYear()}`;
+  const tomorrowDateKey = addDaysToDateKey(localDateKey, 1);
+  const dayAfterDateKey = addDaysToDateKey(localDateKey, 2);
+
+  const calendarParts: string[] = [];
+  for (let offset = 0; offset < 7; offset++) {
+    const key = addDaysToDateKey(localDateKey, offset);
+    const [y, m, d] = key.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    const dName = FULL_WEEKDAY_NAMES_ID[dt.getDay()];
+    const prefix = offset === 0 ? 'Hari ini' : offset === 1 ? 'Besok' : offset === 2 ? 'Lusa' : dName;
+    calendarParts.push(
+      offset <= 2 ? `${prefix} (${dName}): ${key}` : `${dName}: ${key}`
+    );
+  }
+  const upcomingWeekCalendar = calendarParts.join(' | ');
+
+  const summary = `Waktu LOKAL perangkat saat ini: ${formattedDateFull}, pukul ${localTimeStr} (${localDateTimeStr}). Kalender 7 hari ke depan: ${upcomingWeekCalendar}.`;
+
+  return {
+    localDateKey,
+    localTimeStr,
+    localDateTimeStr,
+    dayNameFull,
+    formattedDateFull,
+    tomorrowDateKey,
+    dayAfterDateKey,
+    upcomingWeekCalendar,
+    summary,
+  };
+}
+
+function resolveExplicitDateKeyFromIndonesianText(
+  rawText: string,
+  now: Date = new Date()
+): string | null {
+  const localToday = getLocalDateKey(now);
+  const text = rawText.trim();
+
+  if (/\b(hari\s+ini|hr\s+ini|pagi\s+ini|siang\s+ini|sore\s+ini|malam\s+ini)\b/i.test(text)) {
+    return localToday;
+  }
+  if (/\bbesok\b/i.test(text)) {
+    return addDaysToDateKey(localToday, 1);
+  }
+  if (/\blusa\b/i.test(text)) {
+    return addDaysToDateKey(localToday, 2);
+  }
+  if (/\bminggu\s+depan\b/i.test(text)) {
+    return addDaysToDateKey(localToday, 7);
+  }
+
+  for (const entry of WEEKDAY_ALIASES) {
+    if (entry.pattern.test(text)) {
+      const todayDow = now.getDay();
+      let diff = (entry.day - todayDow + 7) % 7;
+      if (diff === 0 && /\bdepan\b/i.test(text)) {
+        diff = 7;
+      }
+      return addDaysToDateKey(localToday, diff);
+    }
+  }
+
+  return null;
+}
+
+function extractExplicitTimeFromIndonesianText(rawText: string): string | null {
+  const match =
+    rawText.match(/(?:jam|pukul)\s*(\d{1,2})(?:[:.](\d{2}))?(?:\s*(pagi|siang|sore|malam))?\b/i) ||
+    rawText.match(/\b(\d{1,2})[:.](\d{2})(?:\s*(pagi|siang|sore|malam))?\b/i);
+  if (!match) return null;
+
+  let h = Math.min(23, Math.max(0, parseInt(match[1], 10)));
+  const m = match[2] ? Math.min(59, Math.max(0, parseInt(match[2], 10))) : 0;
+  const period = (match[3] || '').toLowerCase();
+
+  if (period === 'siang' && h >= 1 && h <= 11) {
+    h = h < 11 ? h + 12 : 11;
+  } else if (period === 'sore' && h >= 1 && h <= 11) {
+    h += 12;
+  } else if (period === 'malam') {
+    if (h === 12) {
+      h = 0;
+    } else if (h >= 1 && h <= 11) {
+      h += 12;
+    }
+  } else if (period === 'pagi' && h === 12) {
+    h = 0;
+  }
+
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+export function reconcileQuickAddDueDateTime(
+  rawText: string,
+  aiDueDateTime: unknown,
+  fallbackDueDateTime: string,
+  now: Date = new Date()
+): string {
+  const live = buildLiveLocalTimeContext(now);
+  const baseStr =
+    typeof aiDueDateTime === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(aiDueDateTime)
+      ? aiDueDateTime.slice(0, 16)
+      : fallbackDueDateTime;
+
+  let [datePart, timePart] = baseStr.split('T');
+  if (!datePart || !/^\d{4}-\d{2}-\d{2}$/.test(datePart)) {
+    datePart = live.localDateKey;
+  }
+  if (!timePart || !/^\d{2}:\d{2}$/.test(timePart)) {
+    timePart = '19:00';
+  }
+
+  const explicitDate = resolveExplicitDateKeyFromIndonesianText(rawText, now);
+  if (explicitDate) {
+    datePart = explicitDate;
+  } else if (datePart < live.localDateKey) {
+    // Prevent LLM UTC/training-date bias from putting an undated task in the past
+    datePart = live.localDateKey;
+  }
+
+  const explicitTime = extractExplicitTimeFromIndonesianText(rawText);
+  if (explicitTime) {
+    timePart = explicitTime;
+  }
+
+  return `${datePart}T${timePart}`;
+}
+
 export function parseQuickAddLocally(
   rawText: string,
   now: Date = new Date()
@@ -245,7 +420,7 @@ export function parseQuickAddLocally(
   durationMinutes: number;
   dueDateTime: string;
 } {
-  let text = rawText.trim();
+  const text = rawText.trim();
 
   // Detect priority
   let priority: Priority = 'Medium';
@@ -265,22 +440,11 @@ export function parseQuickAddLocally(
     durationMinutes = Math.min(240, Math.max(15, parseInt(hourMatch[1], 10) * 60));
   }
 
-  // Detect date
-  let targetDateKey = getLocalDateKey(now);
-  if (/\bbesok\b/i.test(text)) {
-    targetDateKey = addDaysToDateKey(targetDateKey, 1);
-  } else if (/\blusa\b/i.test(text)) {
-    targetDateKey = addDaysToDateKey(targetDateKey, 2);
-  }
+  // Detect date using real local calendar
+  const targetDateKey = resolveExplicitDateKeyFromIndonesianText(text, now) || getLocalDateKey(now);
 
-  // Detect time like "jam 19:00", "pukul 08.30", "16:00"
-  let timeStr = '19:00';
-  const timeMatch = text.match(/(?:jam|pukul)?\s*(\d{1,2})[:.](\d{2})\b/i) || text.match(/(?:jam|pukul)\s*(\d{1,2})\b/i);
-  if (timeMatch) {
-    const h = Math.min(23, Math.max(0, parseInt(timeMatch[1], 10)));
-    const m = timeMatch[2] ? Math.min(59, Math.max(0, parseInt(timeMatch[2], 10))) : 0;
-    timeStr = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
-  }
+  // Detect time like "jam 19:00", "jam 7.00 pagi", "pukul 08.30", "16:00"
+  const timeStr = extractExplicitTimeFromIndonesianText(text) || '19:00';
 
   // Detect category
   let category: TaskCategory = 'Umum';
@@ -301,8 +465,8 @@ export function parseQuickAddLocally(
     .replace(/\bprioritas\s+(tinggi|sedang|rendah|high|medium|low)\b/gi, '')
     .replace(/\b(tinggi|urgent|low|high)\b/gi, '')
     .replace(/\b\d+\s*(menit|mnt|min)\b/gi, '')
-    .replace(/\b(besok|lusa|hari ini)\b/gi, '')
-    .replace(/(?:jam|pukul)\s*\d{1,2}(?:[:.]\d{2})?/gi, '')
+    .replace(/\b(hari\s+ini|hr\s+ini|pagi\s+ini|siang\s+ini|sore\s+ini|malam\s+ini|besok|lusa|minggu\s+depan)\b/gi, '')
+    .replace(/(?:jam|pukul)\s*\d{1,2}(?:[:.]\d{2})?(?:\s*(?:pagi|siang|sore|malam))?/gi, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
 

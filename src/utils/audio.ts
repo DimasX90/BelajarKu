@@ -77,6 +77,52 @@ export function playPomodoroChime(muted: boolean): void {
   }
 }
 
+function scheduleChecklistNotes(ctx: AudioContext): void {
+  const now = ctx.currentTime;
+  const tones = [
+    // Note 1: crisp short D6 (1174.66 Hz)
+    { freq: 1174.66, start: 0, peakGain: 0.18, duration: 0.11 },
+    // Note 2: bright D7 octave chime (2349.32 Hz) + subtle warm D6 body
+    { freq: 2349.32, start: 0.11, peakGain: 0.24, duration: 0.38 },
+    { freq: 1174.66, start: 0.11, peakGain: 0.06, duration: 0.24 },
+  ];
+
+  for (const tone of tones) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(tone.freq, now + tone.start);
+
+    gain.gain.setValueAtTime(0.0001, now + tone.start);
+    gain.gain.exponentialRampToValueAtTime(tone.peakGain, now + tone.start + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + tone.start + tone.duration);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start(now + tone.start);
+    osc.stop(now + tone.start + tone.duration + 0.02);
+  }
+}
+
+export function playChecklistCompleteChime(enabled: boolean = true): void {
+  if (!enabled) return;
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx
+        .resume()
+        .then(() => scheduleChecklistNotes(ctx))
+        .catch(() => {});
+      return;
+    }
+    scheduleChecklistNotes(ctx);
+  } catch {
+    // Ignore audio context errors when browser blocks audio playback
+  }
+}
+
 export function triggerHapticPulse(muted: boolean): void {
   if (muted) return;
   try {

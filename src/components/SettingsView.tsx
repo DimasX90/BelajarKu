@@ -5,6 +5,8 @@ import {
   Moon,
   ShieldCheck,
   Sun,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type {
   AISettings,
@@ -22,6 +24,8 @@ interface SettingsViewProps {
   onLockStudentProfile: () => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  checklistSoundEnabled: boolean;
+  onToggleChecklistSound: () => void;
   onNotify: (title: string, message: string, variant?: 'success' | 'info' | 'warning') => void;
 }
 
@@ -34,6 +38,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLockStudentProfile,
   theme,
   onToggleTheme,
+  checklistSoundEnabled,
+  onToggleChecklistSound,
   onNotify,
 }) => {
   const [draft, setDraft] = useState<AISettings>(settings);
@@ -246,6 +252,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onToggleChecklistSound}
+            aria-pressed={checklistSoundEnabled}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer min-h-[44px]"
+          >
+            {checklistSoundEnabled ? (
+              <Volume2 className="w-4 h-4 text-[#DE4C3A]" />
+            ) : (
+              <VolumeX className="w-4 h-4 text-[#6B7280]" />
+            )}
+            <span>{checklistSoundEnabled ? 'Suara Centang Aktif' : 'Suara Centang Senyap'}</span>
+          </button>
           <button
             type="button"
             onClick={onToggleTheme}
