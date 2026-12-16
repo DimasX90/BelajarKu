@@ -22,6 +22,7 @@ import {
   type GeminiAttachmentPayload,
 } from '../utils/aiClient';
 import { formatChatTimestamp } from '../utils/chatHistory';
+import { AssistantMarkdown } from './AssistantMarkdown';
 
 interface StudyAssistantViewProps {
   messages: ChatMessage[];
@@ -769,8 +770,8 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
               </div>
             ) : (
               <div key={msg.id} className="flex flex-col items-start gap-1">
-                <div className="max-w-[88%] rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap">
-                  {msg.text}
+                <div className="max-w-[92%] sm:max-w-[88%] rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-3 text-sm leading-relaxed overflow-hidden">
+                  <AssistantMarkdown content={msg.text} />
                 </div>
                 {msg.source === 'simulasi' && msg.fallbackReason && (
                   <span className="text-[11px] text-amber-700 dark:text-amber-300 px-1">
@@ -784,9 +785,9 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
 
         {isLoading && (
           <div className="flex justify-start">
-            <div className="max-w-[88%] rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap">
+            <div className="max-w-[92%] sm:max-w-[88%] rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-2.5 text-sm leading-relaxed overflow-hidden">
               {streamingReply ? (
-                streamingReply
+                <AssistantMarkdown content={streamingReply} />
               ) : (
                 <span className="text-[#6B7280] dark:text-[#9CA3AF]">
                   Sedang menganalisa &amp; mengetik...

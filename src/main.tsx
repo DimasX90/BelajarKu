@@ -35,7 +35,11 @@ async function registerServiceWorkerSafely() {
     if (!contentType.toLowerCase().includes('javascript')) {
       return;
     }
-    await navigator.serviceWorker.register(swUrl, {scope: '/'});
+    const registration = await navigator.serviceWorker.register(swUrl, {
+      scope: '/',
+      updateViaCache: 'none',
+    });
+    void registration.update();
   } catch {
     // Ignore SW registration errors in proxied or restricted preview environments
   }
