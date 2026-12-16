@@ -8,6 +8,7 @@ import type {
 import {
   calculatePomodoroPlan,
   generateLocalSmartSchedule,
+  getGeminiCandidateModels,
   parseQuickAddLocally,
 } from './plannerLogic';
 
@@ -322,6 +323,276 @@ function buildSimulatedChatReply(
   };
 }
 
+const GEMINI_SYSTEM_INSTRUCTION =
+  'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar.';
+
+const PUBLIC_GEMINI_REST_FALLBACKS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+] as const;
+
+type DirectGeminiPart =
+  | { text: string }
+  | { inlineData: { mimeType: string; data: string } };
+
+function buildDirectGeminiContents(
+  messages: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    attachments?: GeminiAttachmentPayload[];
+  }>
+): Array<{ role: 'user' | 'model'; parts: DirectGeminiPart[] }> {
+  const contents: Array<{ role: 'user' | 'model'; parts: DirectGeminiPart[] }> = [];
+  for (const m of messages.slice(-20)) {
+    const parts: DirectGeminiPart[] = [];
+    if (Array.isArray(m.attachments)) {
+      for (const att of m.attachments) {
+        const fileName = att.name?.trim() || 'file';
+        if (typeof att.textContent === 'string' && att.textContent.length > 0) {
+          parts.push({
+            text: `[Lampiran File: ${fileName}]\n${att.textContent.slice(0, 120_000)}`,
+          });
+        } else if (att.data && att.mimeType?.trim()) {
+          parts.push({
+            inlineData: {
+              mimeType: att.mimeType.trim(),
+              data: att.data,
+            },
+          });
+        }
+      }
+    }
+
+    const textContent = (m.content || '').trim();
+    if (textContent.length > 0) {
+      parts.push({ text: textContent });
+    } else if (parts.length > 0 && m.role !== 'assistant') {
+      parts.push({
+        text: 'Tolong analisa file yang saya lampirkan ini dan jelaskan poin-poin pentingnya dengan bahasa yang mudah dipahami.',
+      });
+    }
+
+    if (parts.length > 0) {
+      contents.push({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts,
+      });
+    }
+  }
+  return contents;
+}
+
+function extractTextFromGeminiRestPayload(payload: unknown): string {
+  const candidates = (payload as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })?.candidates;
+  const parts = candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+    .join('');
+}
+
+async function callGeminiDirectFromBrowser(
+  messages: Array<{
+    role: 'user' | 'assistant';
+    content: string;
+    attachments?: GeminiAttachmentPayload[];
+  }>,
+  settings: AISettings,
+  onChunk?: (partialText: string) => void,
+  parentSignal?: AbortSignal
+): Promise<{
+  reply: string;
+  source: 'gemini' | 'simulasi';
+  modelUsed: string;
+  fallbackReason?: string;
+}> {
+  const lastUserEntry = [...messages].reverse().find((m) => m.role === 'user');
+  const lastUserMsg = lastUserEntry?.content || '';
+  const lastAttachmentNames = (lastUserEntry?.attachments || []).map((a) => a.name);
+
+  const apiKey = settings.geminiApiKey.trim();
+  if (!apiKey) {
+    return buildSimulatedChatReply(
+      lastUserMsg,
+      lastAttachmentNames,
+      'Google Gemini API Key belum diisi di Setelan.'
+    );
+  }
+
+  const contents = buildDirectGeminiContents(messages);
+  const candidates = Array.from(
+    new Set([
+      ...getGeminiCandidateModels(settings.geminiModel),
+      ...PUBLIC_GEMINI_REST_FALLBACKS,
+    ])
+  );
+
+  let lastErrorMsg = 'Gagal menghubungi Google Gemini API.';
+
+  for (const candidate of candidates) {
+    if (parentSignal?.aborted) break;
+
+    const modelController = new AbortController();
+    let receivedChunk = false;
+    const ttftTimer = setTimeout(() => {
+      if (!receivedChunk) {
+        modelController.abort(new Error(`Timeout pada ${candidate}`));
+      }
+    }, 15_000);
+
+    const onParentAbort = () => modelController.abort(parentSignal?.reason);
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+
+    const bodyPayload = JSON.stringify({
+      systemInstruction: { parts: [{ text: GEMINI_SYSTEM_INSTRUCTION }] },
+      contents,
+      generationConfig: { temperature: 0.4 },
+    });
+
+    try {
+      if (onChunk) {
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+          candidate
+        )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: modelController.signal,
+          body: bodyPayload,
+        });
+
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => null);
+          const apiMsg = errJson?.error?.message || `HTTP ${res.status}`;
+          lastErrorMsg = apiMsg;
+          clearTimeout(ttftTimer);
+          parentSignal?.removeEventListener('abort', onParentAbort);
+          if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(apiMsg)) {
+            return buildSimulatedChatReply(
+              lastUserMsg,
+              lastAttachmentNames,
+              `Google Gemini API Key tidak valid: ${String(apiMsg).slice(0, 120)}`
+            );
+          }
+          continue;
+        }
+
+        if (res.body) {
+          const reader = res.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = '';
+          let accumulated = '';
+
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() ?? '';
+
+            for (const rawLine of lines) {
+              const line = rawLine.trim();
+              if (!line.startsWith('data:')) continue;
+              const jsonStr = line.slice(5).trim();
+              if (!jsonStr || jsonStr === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(jsonStr);
+                const textPart = extractTextFromGeminiRestPayload(parsed);
+                if (textPart) {
+                  if (!receivedChunk) {
+                    receivedChunk = true;
+                    clearTimeout(ttftTimer);
+                  }
+                  accumulated += textPart;
+                  onChunk(accumulated);
+                }
+              } catch {
+                // ignore partial SSE line
+              }
+            }
+          }
+
+          if (buffer.trim().startsWith('data:')) {
+            const jsonStr = buffer.trim().slice(5).trim();
+            if (jsonStr && jsonStr !== '[DONE]') {
+              try {
+                const parsed = JSON.parse(jsonStr);
+                const textPart = extractTextFromGeminiRestPayload(parsed);
+                if (textPart) {
+                  accumulated += textPart;
+                  onChunk(accumulated);
+                }
+              } catch {
+                // ignore
+              }
+            }
+          }
+
+          clearTimeout(ttftTimer);
+          parentSignal?.removeEventListener('abort', onParentAbort);
+
+          if (accumulated.trim()) {
+            return {
+              reply: accumulated.trim(),
+              source: 'gemini',
+              modelUsed: candidate,
+            };
+          }
+          continue;
+        }
+      }
+
+      // Non-streaming fallback
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+        candidate
+      )}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: modelController.signal,
+        body: bodyPayload,
+      });
+      clearTimeout(ttftTimer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const apiMsg = data?.error?.message || `HTTP ${res.status}`;
+        lastErrorMsg = apiMsg;
+        if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(apiMsg)) {
+          return buildSimulatedChatReply(
+            lastUserMsg,
+            lastAttachmentNames,
+            `Google Gemini API Key tidak valid: ${String(apiMsg).slice(0, 120)}`
+          );
+        }
+        continue;
+      }
+
+      const reply = extractTextFromGeminiRestPayload(data).trim();
+      if (reply) {
+        return {
+          reply,
+          source: 'gemini',
+          modelUsed: candidate,
+        };
+      }
+    } catch (err) {
+      clearTimeout(ttftTimer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+      lastErrorMsg = err instanceof Error ? err.message : 'Gagal menghubungi Google Gemini API.';
+      continue;
+    }
+  }
+
+  return buildSimulatedChatReply(
+    lastUserMsg,
+    lastAttachmentNames,
+    `Gemini API gagal: ${String(lastErrorMsg).slice(0, 120)}`
+  );
+}
+
 export async function chatWithStudyAssistant(
   messages: Array<{
     role: 'user' | 'assistant';
@@ -367,6 +638,23 @@ export async function chatWithStudyAssistant(
     });
 
     const contentType = response.headers.get('content-type') || '';
+
+    // On static hosts (like Vercel / PWA2APK) without Express backend, /api/ai/gemini returns 404/405 or HTML fallback
+    if (
+      response.status === 404 ||
+      response.status === 405 ||
+      response.status === 501 ||
+      (!contentType.includes('json') && !contentType.includes('ndjson'))
+    ) {
+      const directResult = await callGeminiDirectFromBrowser(
+        messages,
+        settings,
+        onChunk,
+        controller.signal
+      );
+      clearTimeout(timeoutId);
+      return directResult;
+    }
 
     if (response.ok && contentType.includes('ndjson') && response.body) {
       const reader = response.body.getReader();
@@ -466,6 +754,20 @@ export async function chatWithStudyAssistant(
       modelUsed: data.modelUsed || settings.geminiModel,
     };
   } catch (err) {
+    if (settings.geminiApiKey.trim() && !(err instanceof Error && err.name === 'AbortError')) {
+      try {
+        const directResult = await callGeminiDirectFromBrowser(
+          messages,
+          settings,
+          onChunk,
+          controller.signal
+        );
+        clearTimeout(timeoutId);
+        return directResult;
+      } catch {
+        // fall through to standard error reply
+      }
+    }
     clearTimeout(timeoutId);
     const msg =
       err instanceof Error
