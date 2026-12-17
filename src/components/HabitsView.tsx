@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Bell,
   BookOpen,
   Brain,
   CalendarPlus,
@@ -25,6 +26,12 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import {
+  type AppNotificationPermission,
+  getNotificationPermissionState,
+  requestAppNotificationPermission,
+  sendSystemNotification,
+} from '../utils/notifications';
 import type {
   DayOfWeek,
   HabitColor,
@@ -57,6 +64,7 @@ interface HabitsViewProps {
   onToggleSlot: (habitId: string, dateKey: string, slotId: string) => void;
   onStepCount: (habitId: string, dateKey: string, delta: 1 | -1) => void;
   onOpenNewHabit: () => void;
+  onQuickAddSholat5?: () => void;
   onEditHabit: (habit: HabitItem) => void;
   onDeleteHabit: (habitId: string) => void;
   onStartPomodoroForHabit: (habit: HabitItem) => void;
@@ -104,6 +112,55 @@ function formatReadableToday(dateKey: string): string {
   const dayName = DAY_NAMES_SHORT_ID[date.getDay()] || '';
   const monthName = MONTH_NAMES_SHORT_ID[m - 1] || '';
   return `${dayName}, ${d} ${monthName} ${y}`;
+}
+
+function doesHabitMatchReminderFilter(
+  habit: HabitItem,
+  filter: 'ALL' | HabitReminderTime
+): boolean {
+  if (filter === 'ALL') return true;
+  if (habit.targetType === 'count' && habit.dailySlots && habit.dailySlots.length > 0) {
+    return habit.dailySlots.some((slot) => {
+      const m = slot.time?.trim().match(/^(\d{1,2})[:.](\d{2})$/);
+      if (!m) return habit.reminderTime === filter;
+      const hour = parseInt(m[1], 10);
+      if (filter === 'Pagi') return hour < 11;
+      if (filter === 'Siang') return hour >= 11 && hour < 18;
+      return hour >= 18;
+    });
+  }
+  return habit.reminderTime === filter;
+}
+
+function getNextPendingSlotInfo(
+  habit: HabitItem,
+  completedSlotIds: string[]
+): { label: string; timeDot: string } | null {
+  const slots = habit.dailySlots;
+  if (!slots || slots.length === 0) return null;
+  const pending = slots.filter((s) => !completedSlotIds.includes(s.id));
+  if (pending.length === 0) return null;
+
+  const now = new Date();
+  const nowMinutes = now.getHours() * 60 + now.getMinutes();
+
+  for (const slot of pending) {
+    const m = slot.time?.trim().match(/^(\d{1,2})[:.](\d{2})$/);
+    if (!m) continue;
+    const slotMin = parseInt(m[1], 10) * 60 + parseInt(m[2], 10);
+    if (slotMin >= nowMinutes) {
+      return {
+        label: slot.label,
+        timeDot: formatHabitTimeDot(slot.time),
+      };
+    }
+  }
+
+  const firstPending = pending[0];
+  return {
+    label: firstPending.label,
+    timeDot: formatHabitTimeDot(firstPending.time),
+  };
 }
 
 function renderHabitIcon(name: HabitIconName) {
@@ -205,6 +262,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   onToggleSlot,
   onStepCount,
   onOpenNewHabit,
+  onQuickAddSholat5,
   onEditHabit,
   onDeleteHabit,
   onStartPomodoroForHabit,
@@ -213,12 +271,61 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   const [reminderFilter, setReminderFilter] = useState<'ALL' | HabitReminderTime>('ALL');
   const [calendarSyncHabit, setCalendarSyncHabit] = useState<HabitItem | null>(null);
   const [sheetMobileView, setSheetMobileView] = useState<'vertical' | 'table'>('vertical');
+  const [notifPerm, setNotifPerm] = useState<AppNotificationPermission>(() =>
+    getNotificationPermissionState()
+  );
   const todayKey = getLocalDateKey();
   const todayDayOfWeek = useMemo(() => {
     const [y, m, d] = todayKey.split('-').map(Number);
     if (!y || !m || !d) return new Date().getDay() as DayOfWeek;
     return new Date(y, m - 1, d, 12, 0, 0).getDay() as DayOfWeek;
   }, [todayKey]);
+
+  const hasWorship5Habit = useMemo(
+    () =>
+      habits.some(
+        (h) =>
+          h.targetType === 'count' &&
+          (h.dailySlots?.length || h.dailyTargetCount || 0) >= 5 &&
+          (h.category.toLowerCase().includes('ibadah') ||
+            h.name.toLowerCase().includes('sholat'))
+      ),
+    [habits]
+  );
+
+  const handleEnableHabitNotifications = async () => {
+    const current = getNotificationPermissionState();
+    if (current === 'unsupported') {
+      onNotify?.(
+        'Notifikasi Tidak Didukung',
+        'Browser ini tidak mendukung notifikasi sistem. Gunakan Sinkron Kalender (.ICS) untuk alarm Google Calendar.',
+        'warning'
+      );
+      return;
+    }
+    if (current === 'denied') {
+      onNotify?.(
+        'Izin Notifikasi Diblokir',
+        'Aktifkan izin Notifikasi di setelan situs browser agar pengingat ibadah 5 waktu muncul otomatis.',
+        'warning'
+      );
+      return;
+    }
+    const perm = await requestAppNotificationPermission();
+    setNotifPerm(perm);
+    if (perm === 'granted') {
+      await sendSystemNotification({
+        title: 'Pengingat Kebiasaan & Ibadah Aktif',
+        body: 'Notifikasi BelajarKu siap mengingatkan jadwal ibadah dan kebiasaan harian Anda tepat waktu.',
+        tag: 'belajarku-habit-notif-enabled',
+      });
+      onNotify?.(
+        'Notifikasi Pengingat Aktif',
+        'Pengingat jadwal kebiasaan & ibadah 5 waktu kini aktif di perangkat Anda.',
+        'success'
+      );
+    }
+  };
 
   const statsSummary = useMemo(() => {
     const completedToday = habits.filter((h) => getHabitDailyProgress(h, todayKey).isDone).length;
@@ -245,10 +352,10 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
     [habits, todayKey]
   );
 
-  const visibleHabits = useMemo(() => {
-    if (reminderFilter === 'ALL') return habits;
-    return habits.filter((h) => h.reminderTime === reminderFilter);
-  }, [habits, reminderFilter]);
+  const visibleHabits = useMemo(
+    () => habits.filter((h) => doesHabitMatchReminderFilter(h, reminderFilter)),
+    [habits, reminderFilter]
+  );
 
   const liveSheetRows = useMemo(
     () => buildHabitLogRows(visibleHabits, todayKey),
@@ -340,6 +447,17 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {!hasWorship5Habit && onQuickAddSholat5 && (
+            <button
+              type="button"
+              onClick={onQuickAddSholat5}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-sm font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+            >
+              <Moon className="w-4 h-4 shrink-0" />
+              <span>+ Sholat 5 Waktu</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleBulkExportHabitICS}
@@ -432,28 +550,51 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
         </div>
       </div>
 
-      {/* Filter by reminder time */}
-      <div
-        className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B]"
-        role="tablist"
-        aria-label="Filter waktu pengingat kebiasaan"
-      >
-        {(['ALL', 'Pagi', 'Siang', 'Malam'] as const).map((slot) => (
+      {/* Filter by reminder time + Notification permission button */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B]"
+          role="tablist"
+          aria-label="Filter waktu pengingat kebiasaan"
+        >
+          {(['ALL', 'Pagi', 'Siang', 'Malam'] as const).map((slot) => (
+            <button
+              key={slot}
+              type="button"
+              role="tab"
+              aria-selected={reminderFilter === slot}
+              onClick={() => setReminderFilter(slot)}
+              className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[36px] ${
+                reminderFilter === slot
+                  ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+              }`}
+            >
+              {slot === 'ALL' ? 'Semua Waktu' : slot}
+            </button>
+          ))}
+        </div>
+
+        {notifPerm !== 'unsupported' && (
           <button
-            key={slot}
             type="button"
-            role="tab"
-            aria-selected={reminderFilter === slot}
-            onClick={() => setReminderFilter(slot)}
-            className={`px-3.5 py-2 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[36px] ${
-              reminderFilter === slot
-                ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
-                : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+            onClick={handleEnableHabitNotifications}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[38px] ${
+              notifPerm === 'granted'
+                ? 'border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                : 'border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C]'
             }`}
           >
-            {slot === 'ALL' ? 'Semua Waktu' : slot}
+            <Bell className={`w-3.5 h-3.5 shrink-0 ${notifPerm === 'granted' ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#DE4C3A]'}`} />
+            <span>
+              {notifPerm === 'granted'
+                ? 'Notif Jadwal Aktif'
+                : notifPerm === 'denied'
+                ? 'Cek Izin Notif'
+                : 'Aktifkan Notif Pengingat'}
+            </span>
           </button>
-        ))}
+        )}
       </div>
 
       {/* Habit Cards */}
@@ -602,33 +743,46 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                 </div>
 
                 {/* Multi-count / Worship Slot Tracker */}
-                {isCountHabit && (
-                  <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F9FAFB] dark:bg-[#24262B] p-3 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] tabular-nums">
-                        Catatan Hari Ini: <strong>{dailyProg.count}/{dailyProg.target}</strong> kali
-                      </span>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onStepCount(habit.id, todayKey, -1)}
-                          disabled={dailyProg.count <= 0}
-                          aria-label={`Kurangi hitungan "${habit.name}"`}
-                          className="w-8 h-8 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] flex items-center justify-center text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F0F1F4] dark:hover:bg-[#2C2E33] disabled:opacity-40 cursor-pointer"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onStepCount(habit.id, todayKey, 1)}
-                          disabled={dailyProg.count >= dailyProg.target}
-                          aria-label={`Tambah hitungan "${habit.name}"`}
-                          className="w-8 h-8 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] flex items-center justify-center text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F0F1F4] dark:hover:bg-[#2C2E33] disabled:opacity-40 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
+                {isCountHabit && (() => {
+                  const nextPendingSlot = getNextPendingSlotInfo(
+                    habit,
+                    dailyProg.completedSlotIds
+                  );
+                  return (
+                    <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F9FAFB] dark:bg-[#24262B] p-3 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] tabular-nums">
+                            Catatan Hari Ini: <strong>{dailyProg.count}/{dailyProg.target}</strong> kali
+                          </span>
+                          {nextPendingSlot && (
+                            <p className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-0.5 tabular-nums">
+                              Berikutnya: <strong>{nextPendingSlot.label}</strong>
+                              {nextPendingSlot.timeDot ? ` · ${nextPendingSlot.timeDot}` : ''}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onStepCount(habit.id, todayKey, -1)}
+                            disabled={dailyProg.count <= 0}
+                            aria-label={`Kurangi hitungan "${habit.name}"`}
+                            className="w-8 h-8 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] flex items-center justify-center text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F0F1F4] dark:hover:bg-[#2C2E33] disabled:opacity-40 cursor-pointer"
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onStepCount(habit.id, todayKey, 1)}
+                            disabled={dailyProg.count >= dailyProg.target}
+                            aria-label={`Tambah hitungan "${habit.name}"`}
+                            className="w-8 h-8 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] flex items-center justify-center text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F0F1F4] dark:hover:bg-[#2C2E33] disabled:opacity-40 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
-                    </div>
 
                     {habit.dailySlots && habit.dailySlots.length > 0 && (
                       <div className="flex flex-wrap gap-1.5">
@@ -672,7 +826,8 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                       </div>
                     )}
                   </div>
-                )}
+                  );
+                })()}
 
                 {/* Per-habit Live Loading & Tree Stage */}
                 <div className="space-y-1.5">
@@ -941,14 +1096,18 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => sourceHabit && onToggleDate(sourceHabit.id, todayKey)}
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer shrink-0 min-h-[28px] ${
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer shrink-0 min-h-[28px] tabular-nums ${
                                     isDone
                                       ? 'bg-emerald-500 text-white hover:bg-emerald-600'
                                       : 'bg-white/95 text-[#1F2329] hover:bg-white'
                                   }`}
                                 >
                                   {isDone && <Check className="w-3 h-3" />}
-                                  <span>{row.status}</span>
+                                  <span>
+                                    {sourceHabit?.targetType === 'count' && !isDone
+                                      ? `${getHabitDailyProgress(sourceHabit, todayKey).count}/${getHabitDailyProgress(sourceHabit, todayKey).target}`
+                                      : row.status}
+                                  </span>
                                 </button>
                               </div>
                             </th>

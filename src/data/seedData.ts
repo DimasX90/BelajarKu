@@ -1,5 +1,9 @@
 import type { AISettings, HabitItem, ProfileId, TaskItem } from '../types/planner';
-import { addDaysToDateKey, getLocalDateKey } from '../utils/plannerLogic';
+import {
+  addDaysToDateKey,
+  createSholat5WaktuSlots,
+  getLocalDateKey,
+} from '../utils/plannerLogic';
 
 export const DEFAULT_AI_SETTINGS: AISettings = {
   groqApiKey: '',
@@ -135,6 +139,22 @@ export function createSeedHabits(profile: ProfileId): HabitItem[] {
   }
 
   return [
+    {
+      id: 'student-habit-sholat5',
+      habitId: 'student-habit-sholat5',
+      name: 'Sholat 5 Waktu',
+      category: 'Ibadah',
+      icon: 'moon',
+      color: 'emerald',
+      frequency: 'Harian',
+      reminderTime: 'Pagi',
+      targetType: 'count',
+      dailyTargetCount: 5,
+      dailySlots: createSholat5WaktuSlots(),
+      linkedToPomodoro: false,
+      completedDates: [d3, d2, d1],
+      notes: 'Sholat wajib 5 waktu harian tepat waktu.',
+    },
     {
       id: 'student-habit-1',
       name: 'Membaca Buku / Materi',

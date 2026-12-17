@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BellOff,
+  BellRing,
   CheckSquare,
   Flame,
   GraduationCap,
@@ -32,6 +34,7 @@ import {
 import { deleteChatSession, upsertChatSession } from './utils/chatHistory';
 import { playChecklistCompleteChime, playPomodoroChime, triggerHapticPulse } from './utils/audio';
 import {
+  createSholat5WaktuSlots,
   generateHabitId,
   getHabitDailyProgress,
   getLocalDateKey,
@@ -45,7 +48,9 @@ import { TaskFormModal } from './components/TaskFormModal';
 import { SmartScheduleModal } from './components/SmartScheduleModal';
 import { HabitsView } from './components/HabitsView';
 import { HabitFormModal } from './components/HabitFormModal';
-import { PomodoroView, type PomodoroTarget } from './components/PomodoroView';
+import { PomodoroView } from './components/PomodoroView';
+import { usePomodoroTimer, type PomodoroTarget } from './hooks/usePomodoroTimer';
+import { sendSystemNotification } from './utils/notifications';
 import { StudyAssistantView } from './components/StudyAssistantView';
 import { SettingsView } from './components/SettingsView';
 import { ProfilePinModal } from './components/ProfilePinModal';
@@ -173,7 +178,6 @@ export default function App() {
   });
 
   const [banner, setBanner] = useState<InAppBanner | null>(null);
-  const [pomodoroTarget, setPomodoroTarget] = useState<PomodoroTarget>({ kind: 'free' });
   const [chatSessions, setChatSessions] = useState<ChatSession[]>(() =>
     loadJSON<ChatSession[]>(getChatSessionsKey(activeProfile), [])
   );
@@ -314,16 +318,11 @@ export default function App() {
           playPomodoroChime(false);
           triggerHapticPulse(false);
 
-          if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-            try {
-              new Notification(`BelajarKu: ${task.title}`, {
-                body: `${timingText}${task.durationMinutes > 0 ? ` (${task.durationMinutes} menit)` : ''}`,
-                icon: '/pwa-192x192.png',
-              });
-            } catch {
-              // ignore browser notification errors
-            }
-          }
+          void sendSystemNotification({
+            title: `BelajarKu: ${task.title}`,
+            body: `${timingText}${task.durationMinutes > 0 ? ` (${task.durationMinutes} menit)` : ''}`,
+            tag: `belajarku-task-${task.id}`,
+          });
         }
       }
 
@@ -340,7 +339,16 @@ export default function App() {
 
     checkTaskReminders();
     const timerId = window.setInterval(checkTaskReminders, 10_000);
-    return () => window.clearInterval(timerId);
+    const onWake = () => {
+      if (document.visibilityState === 'visible') checkTaskReminders();
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
   }, [tasks, activeProfile]);
 
   // Scheduled habit & worship slot reminder checker (fires at exact slot/day time)
@@ -374,16 +382,11 @@ export default function App() {
         playPomodoroChime(false);
         triggerHapticPulse(false);
 
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-          try {
-            new Notification(`BelajarKu: ${title}`, {
-              body: message,
-              icon: '/pwa-192x192.png',
-            });
-          } catch {
-            // ignore
-          }
-        }
+        void sendSystemNotification({
+          title: `BelajarKu: ${title}`,
+          body: message,
+          tag: `belajarku-habit-${dedupeKey}`,
+        });
       };
 
       for (const habit of habits) {
@@ -451,7 +454,16 @@ export default function App() {
 
     checkHabitReminders();
     const timerId = window.setInterval(checkHabitReminders, 10_000);
-    return () => window.clearInterval(timerId);
+    const onWake = () => {
+      if (document.visibilityState === 'visible') checkHabitReminders();
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
   }, [habits, activeProfile]);
 
   const notify = (
@@ -469,7 +481,6 @@ export default function App() {
     const nextSessions = loadJSON<ChatSession[]>(getChatSessionsKey(nextProfile), []);
     setChatSessions(nextSessions);
     setActiveChatSessionId(resolveInitialChatId(nextProfile, nextSessions));
-    setPomodoroTarget({ kind: 'free' });
   };
 
   const activeChatMessages =
@@ -653,7 +664,7 @@ export default function App() {
     const first = schedulePreview.items[0];
     setSchedulePreview(null);
     if (first) {
-      setPomodoroTarget({ kind: 'task', taskId: first.taskId });
+      pomodoro.changeTarget({ kind: 'task', taskId: first.taskId });
       notify(
         'Jadwal Belajar Diterapkan',
         `Fokus Saat Ini (#1): "${first.title}" (${first.pomodoroPlan.summary}).`,
@@ -753,8 +764,8 @@ export default function App() {
 
   const handleDeleteHabit = (id: string) => {
     setHabits((prev) => prev.filter((h) => h.id !== id));
-    if (pomodoroTarget.kind === 'habit' && pomodoroTarget.habitId === id) {
-      setPomodoroTarget({ kind: 'free' });
+    if (pomodoro.target.kind === 'habit' && pomodoro.target.habitId === id) {
+      pomodoro.changeTarget({ kind: 'free' });
     }
     notify('Kebiasaan Dihapus', 'Data kebiasaan dihapus dari profil ini.', 'info');
   };
@@ -788,6 +799,14 @@ export default function App() {
 
     notify('Sesi Pomodoro Selesai', 'Ambil jeda istirahat singkat sebelum lanjut.', 'success');
   };
+
+  const pomodoro = usePomodoroTimer({
+    activeProfile,
+    tasks,
+    habits,
+    onCompleteFocusSession: handleCompletePomodoroFocus,
+    onNotify: notify,
+  });
 
   const handleUpdateSettings = (next: AISettings) => {
     setAiSettings(next);
@@ -881,19 +900,32 @@ export default function App() {
         <nav className="flex-1 p-3 space-y-1" aria-label="Menu utama">
           {navItems.map((item) => {
             const active = activeTab === item.id;
+            const isPomodoroItem = item.id === 'pomodoro';
+            const mm = String(Math.floor(pomodoro.secondsLeft / 60)).padStart(2, '0');
+            const ss = String(pomodoro.secondsLeft % 60).padStart(2, '0');
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   active
                     ? 'bg-[#DE4C3A]/10 text-[#DE4C3A]'
                     : 'text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C]'
                 }`}
               >
-                {item.icon}
-                <span>{item.label}</span>
+                <span className="flex items-center gap-3">
+                  {item.icon}
+                  <span>{item.label}</span>
+                </span>
+                {isPomodoroItem && pomodoro.ringingPhase && (
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#DE4C3A] animate-ping shrink-0" />
+                )}
+                {isPomodoroItem && !pomodoro.ringingPhase && pomodoro.isRunning && (
+                  <span className="text-[11px] font-mono-tabular px-1.5 py-0.5 rounded-md bg-[#DE4C3A]/15 text-[#DE4C3A]">
+                    {mm}:{ss}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -992,6 +1024,43 @@ export default function App() {
             </div>
           ) : (
             <>
+              {activeTab !== 'pomodoro' && pomodoro.ringingPhase && (
+                <div
+                  role="alert"
+                  className="mb-5 rounded-2xl border border-[#DE4C3A]/35 bg-[#FFF5F3] dark:bg-[#2F1D1B] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3">
+                    <BellRing className="w-5 h-5 text-[#DE4C3A] shrink-0 animate-bounce" />
+                    <div>
+                      <p className="text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                        {pomodoro.ringingPhase === 'focus'
+                          ? 'Alarm Pomodoro: Waktu Fokus Selesai!'
+                          : 'Alarm Pomodoro: Waktu Istirahat Selesai!'}
+                      </p>
+                      <p className="text-xs text-[#6B7280] dark:text-[#D1D5DB]">
+                        Ketuk Matikan Alarm atau buka tab Fokus untuk melanjutkan sesi berikutnya.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('pomodoro')}
+                      className="px-3.5 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] cursor-pointer min-h-[38px]"
+                    >
+                      Buka Timer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={pomodoro.dismissAlarm}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DE4C3A] text-white text-xs font-semibold hover:bg-[#C93F2E] cursor-pointer min-h-[38px]"
+                    >
+                      <BellOff className="w-3.5 h-3.5" />
+                      <span>Matikan Alarm</span>
+                    </button>
+                  </div>
+                </div>
+              )}
               {activeTab === 'tasks' && (
                 <TasksView
                   tasks={tasks}
@@ -1006,14 +1075,14 @@ export default function App() {
                   }}
                   onDeleteTask={(id) => {
                     setTasks((prev) => prev.filter((t) => t.id !== id));
-                    if (pomodoroTarget.kind === 'task' && pomodoroTarget.taskId === id) {
-                      setPomodoroTarget({ kind: 'free' });
+                    if (pomodoro.target.kind === 'task' && pomodoro.target.taskId === id) {
+                      pomodoro.changeTarget({ kind: 'free' });
                     }
                     notify('Tugas Dihapus', 'Tugas telah dihapus dari daftar.', 'info');
                   }}
                   onToggleComplete={handleToggleTaskComplete}
                   onStartPomodoroForTask={(task) => {
-                    setPomodoroTarget({ kind: 'task', taskId: task.id });
+                    pomodoro.changeTarget({ kind: 'task', taskId: task.id });
                     setActiveTab('pomodoro');
                   }}
                   onRequestSmartSchedule={handleRequestSmartSchedule}
@@ -1032,13 +1101,38 @@ export default function App() {
                     setEditingHabit(null);
                     setHabitModalOpen(true);
                   }}
+                  onQuickAddSholat5={() => {
+                    const newId = generateHabitId();
+                    const worshipHabit: HabitItem = {
+                      id: newId,
+                      habitId: newId,
+                      name: 'Sholat 5 Waktu',
+                      category: 'Ibadah',
+                      icon: 'moon',
+                      color: 'emerald',
+                      frequency: 'Harian',
+                      reminderTime: 'Pagi',
+                      targetType: 'count',
+                      dailyTargetCount: 5,
+                      dailySlots: createSholat5WaktuSlots(),
+                      linkedToPomodoro: false,
+                      completedDates: [],
+                      notes: 'Sholat wajib 5 waktu harian',
+                    };
+                    setHabits((prev) => [worshipHabit, ...prev]);
+                    notify(
+                      'Sholat 5 Waktu Ditambahkan',
+                      '5 waktu ibadah siap dicentang dan disinkronkan ke Google Calendar (.ICS).',
+                      'success'
+                    );
+                  }}
                   onEditHabit={(habit) => {
                     setEditingHabit(habit);
                     setHabitModalOpen(true);
                   }}
                   onDeleteHabit={handleDeleteHabit}
                   onStartPomodoroForHabit={(habit) => {
-                    setPomodoroTarget({ kind: 'habit', habitId: habit.id });
+                    pomodoro.changeTarget({ kind: 'habit', habitId: habit.id });
                     setActiveTab('pomodoro');
                   }}
                   onNotify={notify}
@@ -1049,10 +1143,32 @@ export default function App() {
                 <PomodoroView
                   tasks={tasks}
                   habits={habits}
-                  target={pomodoroTarget}
-                  onChangeTarget={setPomodoroTarget}
-                  onCompleteFocusSession={handleCompletePomodoroFocus}
-                  onNotify={notify}
+                  target={pomodoro.target}
+                  selectedTask={pomodoro.selectedTask}
+                  selectedHabit={pomodoro.selectedHabit}
+                  adaptivePlan={pomodoro.adaptivePlan}
+                  focusMinutes={pomodoro.focusMinutes}
+                  breakMinutes={pomodoro.breakMinutes}
+                  phase={pomodoro.phase}
+                  secondsLeft={pomodoro.secondsLeft}
+                  isRunning={pomodoro.isRunning}
+                  endTime={pomodoro.endTime}
+                  autoTransition={pomodoro.autoTransition}
+                  isMuted={pomodoro.isMuted}
+                  completedSessions={pomodoro.completedSessions}
+                  ringingPhase={pomodoro.ringingPhase}
+                  notificationPermission={pomodoro.notificationPermission}
+                  onChangeTarget={pomodoro.changeTarget}
+                  onSwitchPhase={pomodoro.switchPhase}
+                  onToggleRun={pomodoro.toggleRun}
+                  onResetTimer={pomodoro.resetTimer}
+                  onFinishPhaseNow={pomodoro.finishPhaseNow}
+                  onApplyManualDurations={pomodoro.applyManualDurations}
+                  onSetAutoTransition={pomodoro.setAutoTransition}
+                  onToggleMuted={pomodoro.toggleMuted}
+                  onTestAlarm={pomodoro.testAlarm}
+                  onDismissAlarm={pomodoro.dismissAlarm}
+                  onRequestBackgroundNotifications={pomodoro.requestBackgroundNotifications}
                 />
               )}
 
@@ -1115,16 +1231,27 @@ export default function App() {
       >
         {navItems.map((item) => {
           const active = activeTab === item.id;
+          const isPomodoroItem = item.id === 'pomodoro';
+          const showDot = isPomodoroItem && (pomodoro.isRunning || Boolean(pomodoro.ringingPhase));
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => setActiveTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-1 h-full min-h-[44px] transition-colors cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-1 h-full min-h-[44px] transition-colors cursor-pointer ${
                 active ? 'text-[#DE4C3A]' : 'text-[#6B7280] dark:text-[#9CA3AF]'
               }`}
             >
-              {item.icon}
+              <span className="relative">
+                {item.icon}
+                {showDot && (
+                  <span
+                    className={`absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-[#DE4C3A] ${
+                      pomodoro.ringingPhase ? 'animate-ping' : ''
+                    }`}
+                  />
+                )}
+              </span>
               <span className="text-[10px] font-medium tracking-tight leading-none">
                 {item.shortLabel}
               </span>

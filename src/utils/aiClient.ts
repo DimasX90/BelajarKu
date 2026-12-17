@@ -59,7 +59,14 @@ async function callGroqAPI(
       }),
     });
 
-    if (proxyRes.status !== 404) {
+    const contentType = proxyRes.headers.get('content-type') || '';
+    const isStaticFallback =
+      proxyRes.status === 404 ||
+      proxyRes.status === 405 ||
+      proxyRes.status === 501 ||
+      !contentType.includes('json');
+
+    if (!isStaticFallback) {
       if (!proxyRes.ok) {
         const errData = await proxyRes.json().catch(() => ({}));
         throw new Error(errData.error || `Groq HTTP ${proxyRes.status}`);
@@ -450,8 +457,8 @@ async function callGeminiDirectFromBrowser(
   const contents = buildDirectGeminiContents(messages);
   const candidates = Array.from(
     new Set([
-      ...getGeminiCandidateModels(options?.preferredModel || settings.geminiModel),
       ...PUBLIC_GEMINI_REST_FALLBACKS,
+      ...getGeminiCandidateModels(options?.preferredModel || settings.geminiModel),
     ])
   );
 
@@ -768,7 +775,7 @@ export async function chatWithStudyAssistant(
 
       const reason =
         streamError === 'GEMINI_KEY_NOT_CONFIGURED'
-          ? 'Google Gemini API Key belum diisi.'
+          ? 'Google Gemini API Key belum diisi di Setelan atau Environment Vercel (GEMINI_API_KEY).'
           : streamError
           ? `Gemini API gagal: ${String(streamError).slice(0, 120)}`
           : 'Respons model kosong.';
@@ -781,7 +788,7 @@ export async function chatWithStudyAssistant(
     if (!response.ok || !data || data.error || !data.reply) {
       const reason =
         data?.error === 'GEMINI_KEY_NOT_CONFIGURED'
-          ? 'Google Gemini API Key belum diisi.'
+          ? 'Google Gemini API Key belum diisi di Setelan atau Environment Vercel (GEMINI_API_KEY).'
           : data?.error
           ? `Gemini API gagal: ${String(data.error).slice(0, 120)}`
           : `Server mengembalikan status ${response.status}`;

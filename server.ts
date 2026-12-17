@@ -14,17 +14,33 @@ const GEMINI_FALLBACK_ORDER = [
   'gemini-3.5-flash-lite',
 ] as const;
 
-function getGeminiCandidateModels(preferredModel?: string): string[] {
+const PUBLIC_GEMINI_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+] as const;
+
+function getGeminiCandidateModels(preferredModel?: string, preferPublicModels?: boolean): string[] {
   const clean = (preferredModel || '').trim();
+  const baseOrder = preferPublicModels
+    ? [...PUBLIC_GEMINI_MODELS, ...GEMINI_FALLBACK_ORDER]
+    : [...GEMINI_FALLBACK_ORDER, ...PUBLIC_GEMINI_MODELS];
+
+  if (clean && preferPublicModels && (GEMINI_FALLBACK_ORDER as readonly string[]).includes(clean)) {
+    return Array.from(new Set([...PUBLIC_GEMINI_MODELS, clean, ...baseOrder]));
+  }
   if ((GEMINI_FALLBACK_ORDER as readonly string[]).includes(clean)) {
     const idx = (GEMINI_FALLBACK_ORDER as readonly string[]).indexOf(clean);
-    return [
-      clean,
-      ...GEMINI_FALLBACK_ORDER.slice(0, idx),
-      ...GEMINI_FALLBACK_ORDER.slice(idx + 1),
-    ];
+    return Array.from(
+      new Set([
+        clean,
+        ...GEMINI_FALLBACK_ORDER.slice(0, idx),
+        ...GEMINI_FALLBACK_ORDER.slice(idx + 1),
+        ...PUBLIC_GEMINI_MODELS,
+      ])
+    );
   }
-  return [...GEMINI_FALLBACK_ORDER];
+  return clean ? Array.from(new Set([clean, ...baseOrder])) : baseOrder;
 }
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,7 +64,8 @@ type GeminiPart =
   | { text: string }
   | { inlineData: { mimeType: string; data: string } };
 
-function getThinkingLevelForModel(modelName: string): ThinkingLevel {
+function getThinkingLevelForModel(modelName: string): ThinkingLevel | undefined {
+  if (!/^gemini-(3|4)/i.test(modelName)) return undefined;
   return modelName === 'gemini-3.5-flash-lite'
     ? ThinkingLevel.MINIMAL
     : ThinkingLevel.LOW;
@@ -156,7 +173,8 @@ app.post('/api/ai/gemini', async (req, res) => {
       },
     });
 
-    const candidateModels = getGeminiCandidateModels(model);
+    const trimmedCustomKey = customApiKey?.trim() || '';
+    const candidateModels = getGeminiCandidateModels(model, Boolean(trimmedCustomKey));
     const baseInstruction =
       typeof customSystemInstruction === 'string' && customSystemInstruction.trim()
         ? customSystemInstruction.trim().slice(0, 4000)
@@ -194,12 +212,13 @@ app.post('/api/ai/gemini', async (req, res) => {
         }, 10_000);
 
         try {
+          const thinkingLevel = getThinkingLevelForModel(candidate);
           const responseStream = await ai.models.generateContentStream({
             model: candidate,
             contents: normalizedContents,
             config: {
               abortSignal: controller.signal,
-              thinkingConfig: { thinkingLevel: getThinkingLevelForModel(candidate) },
+              ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
               systemInstruction,
             },
           });
@@ -260,12 +279,13 @@ app.post('/api/ai/gemini', async (req, res) => {
       const controller = new AbortController();
       const timeoutTimer = setTimeout(() => controller.abort(new Error(`Timeout pada ${candidate}`)), 25_000);
       try {
+        const thinkingLevel = getThinkingLevelForModel(candidate);
         const response = await ai.models.generateContent({
           model: candidate,
           contents: normalizedContents,
           config: {
             abortSignal: controller.signal,
-            thinkingConfig: { thinkingLevel: getThinkingLevelForModel(candidate) },
+            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
             systemInstruction,
             ...(safeResponseMimeType ? { responseMimeType: safeResponseMimeType } : {}),
           },

@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bell,
   BellOff,
   BellRing,
   CheckCircle2,
@@ -11,37 +12,73 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { HabitItem, TaskItem } from '../types/planner';
-import { calculatePomodoroPlan, sanitizeNumericInput } from '../utils/plannerLogic';
-import {
-  playPomodoroChime,
-  startPomodoroAlarmLoop,
-  stopPomodoroAlarmLoop,
-  triggerHapticPulse,
-  unlockPomodoroAudio,
-} from '../utils/audio';
+import type { HabitItem, PomodoroPacket, TaskItem } from '../types/planner';
+import type { PomodoroPhase, PomodoroTarget } from '../hooks/usePomodoroTimer';
+import type { AppNotificationPermission } from '../utils/notifications';
+import { sanitizeNumericInput } from '../utils/plannerLogic';
 
-export type PomodoroTarget =
-  | { kind: 'task'; taskId: string }
-  | { kind: 'habit'; habitId: string }
-  | { kind: 'free' };
+export type { PomodoroTarget };
 
 interface PomodoroViewProps {
   tasks: TaskItem[];
   habits: HabitItem[];
   target: PomodoroTarget;
+  selectedTask: TaskItem | null;
+  selectedHabit: HabitItem | null;
+  adaptivePlan: PomodoroPacket;
+  focusMinutes: number;
+  breakMinutes: number;
+  phase: PomodoroPhase;
+  secondsLeft: number;
+  isRunning: boolean;
+  endTime: number | null;
+  autoTransition: boolean;
+  isMuted: boolean;
+  completedSessions: number;
+  ringingPhase: PomodoroPhase | null;
+  notificationPermission: AppNotificationPermission;
   onChangeTarget: (target: PomodoroTarget) => void;
-  onCompleteFocusSession: (target: PomodoroTarget) => void;
-  onNotify: (title: string, message: string, variant?: 'success' | 'info' | 'warning') => void;
+  onSwitchPhase: (phase: PomodoroPhase) => void;
+  onToggleRun: () => void;
+  onResetTimer: () => void;
+  onFinishPhaseNow: () => void;
+  onApplyManualDurations: (focusMinutes: number, breakMinutes: number) => void;
+  onSetAutoTransition: (enabled: boolean) => void;
+  onToggleMuted: () => void;
+  onTestAlarm: () => void;
+  onDismissAlarm: () => void;
+  onRequestBackgroundNotifications: () => void;
 }
 
 export const PomodoroView: React.FC<PomodoroViewProps> = ({
   tasks,
   habits,
   target,
+  selectedTask,
+  selectedHabit,
+  adaptivePlan,
+  focusMinutes,
+  breakMinutes,
+  phase,
+  secondsLeft,
+  isRunning,
+  endTime,
+  autoTransition,
+  isMuted,
+  completedSessions,
+  ringingPhase,
+  notificationPermission,
   onChangeTarget,
-  onCompleteFocusSession,
-  onNotify,
+  onSwitchPhase,
+  onToggleRun,
+  onResetTimer,
+  onFinishPhaseNow,
+  onApplyManualDurations,
+  onSetAutoTransition,
+  onToggleMuted,
+  onTestAlarm,
+  onDismissAlarm,
+  onRequestBackgroundNotifications,
 }) => {
   const activeTasks = useMemo(() => tasks.filter((t) => !t.completed), [tasks]);
   const timedHabits = useMemo(
@@ -49,159 +86,16 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
     [habits]
   );
 
-  const selectedTask =
-    target.kind === 'task' ? tasks.find((t) => t.id === target.taskId) || null : null;
-  const selectedHabit =
-    target.kind === 'habit' ? habits.find((h) => h.id === target.habitId) || null : null;
-
-  const adaptivePlan = useMemo(() => {
-    if (selectedTask) {
-      return (
-        selectedTask.pomodoroPlan ||
-        calculatePomodoroPlan(selectedTask.durationMinutes, selectedTask.priority)
-      );
-    }
-    if (selectedHabit) {
-      const mins = selectedHabit.targetMinutes || 20;
-      return calculatePomodoroPlan(mins, 'Medium');
-    }
-    return calculatePomodoroPlan(25, 'Medium');
-  }, [selectedTask, selectedHabit]);
-
-  const [focusMinutes, setFocusMinutes] = useState<number>(adaptivePlan.focusMinutes);
-  const [breakMinutes, setBreakMinutes] = useState<number>(adaptivePlan.breakMinutes);
-  const [focusInput, setFocusInput] = useState<string>(String(adaptivePlan.focusMinutes));
-  const [breakInput, setBreakInput] = useState<string>(String(adaptivePlan.breakMinutes));
-  const [phase, setPhase] = useState<'focus' | 'break'>('focus');
-  const [secondsLeft, setSecondsLeft] = useState<number>(adaptivePlan.focusMinutes * 60);
-  const [isRunning, setIsRunning] = useState<boolean>(false);
-  const [autoTransition, setAutoTransition] = useState<boolean>(false);
-  const [isMuted, setIsMuted] = useState<boolean>(false);
-  const [completedSessions, setCompletedSessions] = useState<number>(0);
-  const [ringingPhase, setRingingPhase] = useState<'focus' | 'break' | null>(null);
-
-  const endTimeRef = useRef<number | null>(null);
-
-  const dismissAlarm = () => {
-    stopPomodoroAlarmLoop();
-    setRingingPhase(null);
-  };
+  const [focusInput, setFocusInput] = useState<string>(String(focusMinutes));
+  const [breakInput, setBreakInput] = useState<string>(String(breakMinutes));
 
   useEffect(() => {
-    return () => {
-      stopPomodoroAlarmLoop();
-    };
-  }, []);
-
-  // Sync preset when target switches while idle
-  const prevTargetKeyRef = useRef<string>('');
-  useEffect(() => {
-    const key =
-      target.kind === 'task'
-        ? `task:${target.taskId}`
-        : target.kind === 'habit'
-        ? `habit:${target.habitId}`
-        : 'free';
-
-    if (prevTargetKeyRef.current !== key) {
-      prevTargetKeyRef.current = key;
-      const nextFocus =
-        target.kind === 'habit' && selectedHabit?.targetMinutes
-          ? selectedHabit.targetMinutes
-          : adaptivePlan.focusMinutes;
-      const nextBreak = adaptivePlan.breakMinutes;
-      endTimeRef.current = null;
-      dismissAlarm();
-      setIsRunning(false);
-      setPhase('focus');
-      setFocusMinutes(nextFocus);
-      setBreakMinutes(nextBreak);
-      setFocusInput(String(nextFocus));
-      setBreakInput(String(nextBreak));
-      setSecondsLeft(nextFocus * 60);
-    }
-  }, [target, adaptivePlan, selectedHabit]);
-
-  const handlePhaseComplete = () => {
-    endTimeRef.current = null;
-
-    if (isMuted) {
-      triggerHapticPulse(true);
-    } else {
-      setRingingPhase(phase);
-      startPomodoroAlarmLoop(false, () => {
-        setRingingPhase(null);
-      });
-    }
-
-    if (phase === 'focus') {
-      setCompletedSessions((prev) => prev + 1);
-      onCompleteFocusSession(target);
-
-      const nextSeconds = breakMinutes * 60;
-      setPhase('break');
-      setSecondsLeft(nextSeconds);
-      if (autoTransition) {
-        endTimeRef.current = Date.now() + nextSeconds * 1000;
-        setIsRunning(true);
-      } else {
-        setIsRunning(false);
-      }
-    } else {
-      const nextSeconds = focusMinutes * 60;
-      setPhase('focus');
-      setSecondsLeft(nextSeconds);
-      if (autoTransition) {
-        endTimeRef.current = Date.now() + nextSeconds * 1000;
-        setIsRunning(true);
-      } else {
-        setIsRunning(false);
-      }
-      onNotify(
-        'Jeda Istirahat Berakhir',
-        'Alarm Pomodoro berbunyi — siap melanjutkan sesi fokus berikutnya.',
-        'info'
-      );
-    }
-  };
+    setFocusInput(String(focusMinutes));
+  }, [focusMinutes]);
 
   useEffect(() => {
-    if (!isRunning) {
-      endTimeRef.current = null;
-      return;
-    }
-
-    if (endTimeRef.current === null) {
-      endTimeRef.current = Date.now() + secondsLeft * 1000;
-    }
-
-    const syncRemaining = () => {
-      if (endTimeRef.current === null) return;
-      const remaining = Math.max(0, Math.ceil((endTimeRef.current - Date.now()) / 1000));
-      setSecondsLeft(remaining);
-    };
-
-    const timer = window.setInterval(syncRemaining, 500);
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        syncRemaining();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isRunning]);
-
-  useEffect(() => {
-    if (isRunning && secondsLeft === 0) {
-      handlePhaseComplete();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [secondsLeft, isRunning]);
+    setBreakInput(String(breakMinutes));
+  }, [breakMinutes]);
 
   const totalPhaseSeconds = (phase === 'focus' ? focusMinutes : breakMinutes) * 60;
   const progress = totalPhaseSeconds > 0 ? 1 - secondsLeft / totalPhaseSeconds : 0;
@@ -212,44 +106,11 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
 
-  const applyManualDurations = (nextFocus: number, nextBreak: number, syncStrings = true) => {
-    const safeF = Math.max(1, Math.min(120, nextFocus));
-    const safeB = Math.max(1, Math.min(45, nextBreak));
-    endTimeRef.current = null;
-    dismissAlarm();
-    setFocusMinutes(safeF);
-    setBreakMinutes(safeB);
-    if (syncStrings) {
-      setFocusInput(String(safeF));
-      setBreakInput(String(safeB));
-    }
-    setIsRunning(false);
-    setSecondsLeft((phase === 'focus' ? safeF : safeB) * 60);
-  };
-
-  const handleToggleRun = () => {
-    unlockPomodoroAudio();
-    dismissAlarm();
-    if (!isRunning) {
-      const baseSeconds = secondsLeft > 0 ? secondsLeft : (phase === 'focus' ? focusMinutes : breakMinutes) * 60;
-      endTimeRef.current = Date.now() + baseSeconds * 1000;
-      setSecondsLeft(baseSeconds);
-      setIsRunning(true);
-    } else {
-      endTimeRef.current = null;
-      setIsRunning(false);
-    }
-  };
-
-  const handleTestAlarm = () => {
-    unlockPomodoroAudio();
-    if (isMuted) {
-      setIsMuted(false);
-    }
-    playPomodoroChime(false);
-    triggerHapticPulse(false);
-    onNotify('Tes Alarm Pomodoro', 'Bunyi alarm lonceng Pomodoro aktif dan siap berdering saat waktu habis.', 'info');
-  };
+  const estimatedEndLabel = useMemo(() => {
+    if (!isRunning || !endTime) return null;
+    const d = new Date(endTime);
+    return `${String(d.getHours()).padStart(2, '0')}.${String(d.getMinutes()).padStart(2, '0')}`;
+  }, [isRunning, endTime]);
 
   return (
     <div className="space-y-6">
@@ -259,21 +120,14 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             Pomodoro Timer Adaptif
           </h1>
           <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1">
-            Fokus bertahap dengan rekomendasi durasi AI, alarm lonceng Pomodoro, dan mode senyap keluarga.
+            Fokus bertahap dengan alarm latar belakang, rekomendasi durasi AI, dan mode senyap.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             type="button"
-            onClick={() => {
-              unlockPomodoroAudio();
-              const nextMuted = !isMuted;
-              if (nextMuted) {
-                dismissAlarm();
-              }
-              setIsMuted(nextMuted);
-            }}
+            onClick={onToggleMuted}
             aria-pressed={isMuted}
             className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[44px] ${
               isMuted
@@ -287,7 +141,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
 
           <button
             type="button"
-            onClick={handleTestAlarm}
+            onClick={onTestAlarm}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] transition-colors whitespace-nowrap cursor-pointer min-h-[44px]"
           >
             <BellRing className="w-4 h-4 text-[#DE4C3A]" />
@@ -321,7 +175,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
               </div>
               <button
                 type="button"
-                onClick={dismissAlarm}
+                onClick={onDismissAlarm}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold hover:bg-[#C93F2E] cursor-pointer shrink-0 min-h-[38px]"
               >
                 <BellOff className="w-3.5 h-3.5" />
@@ -333,13 +187,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
           <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B]">
             <button
               type="button"
-              onClick={() => {
-                endTimeRef.current = null;
-                dismissAlarm();
-                setIsRunning(false);
-                setPhase('focus');
-                setSecondsLeft(focusMinutes * 60);
-              }}
+              onClick={() => onSwitchPhase('focus')}
               className={`px-4 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
                 phase === 'focus'
                   ? 'bg-white dark:bg-[#1E1F22] text-[#DE4C3A] shadow-xs'
@@ -350,13 +198,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                endTimeRef.current = null;
-                dismissAlarm();
-                setIsRunning(false);
-                setPhase('break');
-                setSecondsLeft(breakMinutes * 60);
-              }}
+              onClick={() => onSwitchPhase('break')}
               className={`px-4 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
                 phase === 'break'
                   ? 'bg-white dark:bg-[#1E1F22] text-emerald-600 dark:text-emerald-400 shadow-xs'
@@ -416,7 +258,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
           <div className="flex flex-wrap items-center justify-center gap-3">
             <button
               type="button"
-              onClick={handleToggleRun}
+              onClick={onToggleRun}
               className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#DE4C3A] text-white text-sm font-semibold hover:bg-[#C93F2E] transition-colors cursor-pointer min-h-[46px]"
             >
               {isRunning ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -425,12 +267,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                endTimeRef.current = null;
-                dismissAlarm();
-                setIsRunning(false);
-                setSecondsLeft((phase === 'focus' ? focusMinutes : breakMinutes) * 60);
-              }}
+              onClick={onResetTimer}
               aria-label="Reset timer"
               className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer min-h-[46px]"
             >
@@ -440,10 +277,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                unlockPomodoroAudio();
-                handlePhaseComplete();
-              }}
+              onClick={onFinishPhaseNow}
               aria-label="Selesaikan sesi sekarang"
               className="inline-flex items-center gap-2 px-4 py-3 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer min-h-[46px]"
             >
@@ -455,6 +289,33 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
           <p className="mt-4 text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
             Total sesi fokus tuntas hari ini: <strong className="text-[#1F2329] dark:text-[#F3F4F6]">{completedSessions}</strong>
           </p>
+
+          {/* Background execution & notification status bar */}
+          <div className="mt-3 w-full max-w-md rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F9FAFB] dark:bg-[#24262B] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
+            <div className="text-[#4B5563] dark:text-[#D1D5DB] leading-snug">
+              {isRunning && estimatedEndLabel ? (
+                <span>
+                  Berjalan di latar belakang · alarm pukul{' '}
+                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">{estimatedEndLabel}</strong>
+                </span>
+              ) : notificationPermission === 'granted' ? (
+                <span>Notifikasi latar belakang aktif saat berpindah tab atau aplikasi.</span>
+              ) : (
+                <span>Timer tetap berjalan saat pindah tab; izinkan notifikasi untuk alarm di luar aplikasi.</span>
+              )}
+            </div>
+
+            {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={onRequestBackgroundNotifications}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#DE4C3A]/10 text-[#DE4C3A] font-semibold hover:bg-[#DE4C3A]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>{notificationPermission === 'denied' ? 'Cek Izin' : 'Izinkan Notif'}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Right Side: Target Connection, Adaptive AI & Manual Controls */}
@@ -530,7 +391,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
             <button
               type="button"
               onClick={() =>
-                applyManualDurations(adaptivePlan.focusMinutes, adaptivePlan.breakMinutes)
+                onApplyManualDurations(adaptivePlan.focusMinutes, adaptivePlan.breakMinutes)
               }
               className="w-full px-4 py-2.5 rounded-xl border border-[#DE4C3A]/40 text-xs font-semibold text-[#DE4C3A] hover:bg-[#DE4C3A]/10 transition-colors cursor-pointer"
             >
@@ -562,7 +423,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                     setFocusInput(cleaned);
                     const parsed = parseInt(cleaned, 10);
                     if (Number.isFinite(parsed) && parsed > 0) {
-                      applyManualDurations(parsed, breakMinutes, false);
+                      onApplyManualDurations(parsed, breakMinutes);
                     }
                   }}
                   onBlur={() => setFocusInput(String(focusMinutes))}
@@ -587,7 +448,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                     setBreakInput(cleaned);
                     const parsed = parseInt(cleaned, 10);
                     if (Number.isFinite(parsed) && parsed > 0) {
-                      applyManualDurations(focusMinutes, parsed, false);
+                      onApplyManualDurations(focusMinutes, parsed);
                     }
                   }}
                   onBlur={() => setBreakInput(String(breakMinutes))}
@@ -603,7 +464,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
               <input
                 type="checkbox"
                 checked={autoTransition}
-                onChange={(e) => setAutoTransition(e.target.checked)}
+                onChange={(e) => onSetAutoTransition(e.target.checked)}
                 className="w-4 h-4 accent-[#DE4C3A]"
               />
             </label>

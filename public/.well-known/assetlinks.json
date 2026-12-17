@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.belajar_ku_alpha.twa",
+        "sha256_cert_fingerprints": ["87:80:D0:28:42:EB:47:35:8B:1C:79:69:D4:DA:27:7E:BE:2E:05:54:4A:C0:6F:2D:74:50:97:75:3C:9A:05:55"]
+      }
+    }]
