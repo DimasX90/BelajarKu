@@ -14,12 +14,14 @@ import {
   FileSpreadsheet,
   Flame,
   Heart,
+  LayoutList,
   Minus,
   Moon,
   PenTool,
   Play,
   Plus,
   Sparkles,
+  Table,
   Trash2,
   X,
 } from 'lucide-react';
@@ -210,6 +212,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
 }) => {
   const [reminderFilter, setReminderFilter] = useState<'ALL' | HabitReminderTime>('ALL');
   const [calendarSyncHabit, setCalendarSyncHabit] = useState<HabitItem | null>(null);
+  const [sheetMobileView, setSheetMobileView] = useState<'vertical' | 'table'>('vertical');
   const todayKey = getLocalDateKey();
   const todayDayOfWeek = useMemo(() => {
     const [y, m, d] = todayKey.split('-').map(Number);
@@ -830,7 +833,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
         aria-label="Sheet Progres Live (HabitLog)"
         className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] overflow-hidden"
       >
-        <div className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#2E3035]">
+        <div className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E7EB] dark:border-[#2E3035]">
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
               Sheet Progres Live (HabitLog)
@@ -840,25 +843,64 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleExportXLSX}
-              disabled={habits.length === 0}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 min-h-[42px]"
-            >
-              <FileSpreadsheet className="w-4 h-4 shrink-0" />
-              <span>Ekspor Sheets (.xlsx)</span>
-            </button>
+          <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportXLSX}
+                disabled={habits.length === 0}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 min-h-[42px]"
+              >
+                <FileSpreadsheet className="w-4 h-4 shrink-0" />
+                <span>Ekspor Sheets (.xlsx)</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              disabled={habits.length === 0}
-              className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#24262B] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 min-h-[42px]"
-            >
-              <span>CSV</span>
-            </button>
+              <button
+                type="button"
+                onClick={handleExportCSV}
+                disabled={habits.length === 0}
+                className="inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#24262B] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 min-h-[42px]"
+              >
+                <span>CSV</span>
+              </button>
+            </div>
+
+            {liveSheetRows.length > 0 && (
+              <div
+                role="tablist"
+                aria-label="Mode tampilan tabel di HP"
+                className="md:hidden inline-flex items-center rounded-xl bg-[#F0F1F4] dark:bg-[#26282C] p-1"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sheetMobileView === 'vertical'}
+                  onClick={() => setSheetMobileView('vertical')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer min-h-[34px] ${
+                    sheetMobileView === 'vertical'
+                      ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                      : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                  }`}
+                >
+                  <LayoutList className="w-3.5 h-3.5" />
+                  <span>Vertikal</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sheetMobileView === 'table'}
+                  onClick={() => setSheetMobileView('table')}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer min-h-[34px] ${
+                    sheetMobileView === 'table'
+                      ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                      : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                  }`}
+                >
+                  <Table className="w-3.5 h-3.5" />
+                  <span>Lebar</span>
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -867,91 +909,211 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
             Belum ada baris kebiasaan untuk ditampilkan di lembar progres.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-left border-collapse text-xs">
-              <thead>
-                <tr className="bg-[#1B4332] text-white">
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Tanggal</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Nama Kebiasaan</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Kategori</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Jadwal</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap text-center">Status</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Durasi/Target</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap text-center">Streak</th>
-                  <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Progres</th>
-                  <th className="px-3.5 py-2.5 font-semibold min-w-[240px]">Catatan</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#2A2C31]">
+          <>
+            {/* Mobile Vertical Tables (one clean bordered table per habit, unified typography & straight alignment) */}
+            {sheetMobileView === 'vertical' && (
+              <div className="md:hidden p-3 space-y-3 bg-[#F6F8F7] dark:bg-[#17181A]">
                 {liveSheetRows.map((row, idx) => {
                   const sourceHabit = visibleHabits[idx];
                   const isDone = row.status === 'Selesai';
+                  const labelCellClass =
+                    'px-3 py-2 text-[12px] font-medium text-[#6B7280] dark:text-[#9CA3AF] bg-[#FAFBFC] dark:bg-[#222428] border-r border-t border-[#E5E7EB] dark:border-[#2E3035] align-top break-words';
+                  const valueCellClass =
+                    'px-3 py-2 text-[13px] font-normal leading-[1.45] text-[#1F2329] dark:text-[#F3F4F6] border-t border-[#E5E7EB] dark:border-[#2E3035] align-top break-words';
+
                   return (
-                    <tr
+                    <div
                       key={row.habitId}
-                      className={
-                        idx % 2 === 0
-                          ? 'bg-[#F8FBF9] dark:bg-[#1E2220]'
-                          : 'bg-white dark:bg-[#1E1F22]'
-                      }
+                      className="rounded-xl border border-[#DCE3DF] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] overflow-hidden"
                     >
-                      <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap text-[#4B5563] dark:text-[#D1D5DB]">
-                        {row.tanggal}
-                      </td>
-                      <td className="px-3.5 py-2.5 font-medium text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
-                        {row.nama_kebiasaan}
-                      </td>
-                      <td className="px-3.5 py-2.5 text-[#4B5563] dark:text-[#D1D5DB] whitespace-nowrap">
-                        {row.kategori}
-                      </td>
-                      <td className="px-3.5 py-2.5 whitespace-nowrap">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-md font-medium ${
-                            row.terjadwal
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
-                              : 'bg-[#F3F4F6] text-[#6B7280] dark:bg-[#2A2C31] dark:text-[#9CA3AF]'
-                          }`}
-                        >
-                          {row.jadwal}
-                        </span>
-                      </td>
-                      <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => sourceHabit && onToggleDate(sourceHabit.id, todayKey)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
-                            isDone
-                              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                              : 'bg-[#F3F4F6] text-[#4B5563] hover:bg-[#E5E7EB] dark:bg-[#2A2C31] dark:text-[#D1D5DB] dark:hover:bg-[#34363C]'
-                          }`}
-                        >
-                          {isDone && <Check className="w-3 h-3" />}
-                          <span>{row.status}</span>
-                        </button>
-                      </td>
-                      <td className="px-3.5 py-2.5 text-[#4B5563] dark:text-[#D1D5DB] whitespace-nowrap">
-                        {row.durasi_target}
-                      </td>
-                      <td className="px-3.5 py-2.5 text-center font-semibold tabular-nums text-[#1F2329] dark:text-[#F3F4F6]">
-                        {row.streak}
-                      </td>
-                      <td className="px-3.5 py-2.5 whitespace-nowrap">
-                        <div className="flex items-center gap-2 tabular-nums">
-                          <MiniProgressRing percent={row.progres_persen} />
-                          <span className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
-                            {row.progres}
-                          </span>
-                        </div>
-                      </td>
-                      <td className="px-3.5 py-2.5 text-[#6B7280] dark:text-[#9CA3AF] min-w-[240px] max-w-[300px]">
-                        {row.catatan}
-                      </td>
-                    </tr>
+                      <table className="w-full table-fixed border-collapse text-left">
+                        <colgroup>
+                          <col className="w-[34%]" />
+                          <col className="w-[66%]" />
+                        </colgroup>
+                        <thead>
+                          <tr className="bg-[#1B4332] text-white">
+                            <th colSpan={2} className="px-3 py-2.5 font-semibold">
+                              <div className="flex items-center justify-between gap-2.5">
+                                <span className="text-[13px] font-semibold leading-snug break-words min-w-0">
+                                  {idx + 1}. {row.nama_kebiasaan}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => sourceHabit && onToggleDate(sourceHabit.id, todayKey)}
+                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer shrink-0 min-h-[28px] ${
+                                    isDone
+                                      ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                                      : 'bg-white/95 text-[#1F2329] hover:bg-white'
+                                  }`}
+                                >
+                                  {isDone && <Check className="w-3 h-3" />}
+                                  <span>{row.status}</span>
+                                </button>
+                              </div>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Tanggal
+                            </th>
+                            <td className={`${valueCellClass} tabular-nums`}>{row.tanggal}</td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Kategori
+                            </th>
+                            <td className={valueCellClass}>{row.kategori}</td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Jadwal
+                            </th>
+                            <td
+                              className={`${valueCellClass} font-medium ${
+                                row.terjadwal
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                              }`}
+                            >
+                              {row.jadwal}
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Target
+                            </th>
+                            <td className={valueCellClass}>{row.durasi_target}</td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Streak
+                            </th>
+                            <td className={valueCellClass}>
+                              <div className="flex items-center justify-between gap-2 tabular-nums">
+                                <span className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                                  {row.streak} hari
+                                </span>
+                                <Flame className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
+                              </div>
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Progres
+                            </th>
+                            <td className={valueCellClass}>
+                              <div className="flex items-center justify-between gap-2 tabular-nums">
+                                <span className="leading-snug">{row.progres}</span>
+                                <MiniProgressRing percent={row.progres_persen} />
+                              </div>
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Catatan
+                            </th>
+                            <td className={`${valueCellClass} text-[#4B5563] dark:text-[#D1D5DB]`}>
+                              {row.catatan || '-'}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
                   );
                 })}
-              </tbody>
-            </table>
-          </div>
+              </div>
+            )}
+
+            {/* Desktop Table (and optional mobile wide table view) */}
+            <div className={`overflow-x-auto ${sheetMobileView === 'vertical' ? 'hidden md:block' : 'block'}`}>
+              <table className="w-full min-w-[920px] text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#1B4332] text-white">
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Tanggal</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Nama Kebiasaan</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Kategori</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Jadwal</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap text-center">Status</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Durasi/Target</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap text-center">Streak</th>
+                    <th className="px-3.5 py-2.5 font-semibold whitespace-nowrap">Progres</th>
+                    <th className="px-3.5 py-2.5 font-semibold min-w-[240px]">Catatan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#E5E7EB] dark:divide-[#2A2C31]">
+                  {liveSheetRows.map((row, idx) => {
+                    const sourceHabit = visibleHabits[idx];
+                    const isDone = row.status === 'Selesai';
+                    return (
+                      <tr
+                        key={row.habitId}
+                        className={
+                          idx % 2 === 0
+                            ? 'bg-[#F8FBF9] dark:bg-[#1E2220]'
+                            : 'bg-white dark:bg-[#1E1F22]'
+                        }
+                      >
+                        <td className="px-3.5 py-2.5 tabular-nums whitespace-nowrap text-[#4B5563] dark:text-[#D1D5DB]">
+                          {row.tanggal}
+                        </td>
+                        <td className="px-3.5 py-2.5 font-medium text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
+                          {row.nama_kebiasaan}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-[#4B5563] dark:text-[#D1D5DB] whitespace-nowrap">
+                          {row.kategori}
+                        </td>
+                        <td className="px-3.5 py-2.5 whitespace-nowrap">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded-md font-medium ${
+                              row.terjadwal
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                : 'bg-[#F3F4F6] text-[#6B7280] dark:bg-[#2A2C31] dark:text-[#9CA3AF]'
+                            }`}
+                          >
+                            {row.jadwal}
+                          </span>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-center whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => sourceHabit && onToggleDate(sourceHabit.id, todayKey)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold transition-colors cursor-pointer ${
+                              isDone
+                                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                                : 'bg-[#F3F4F6] text-[#4B5563] hover:bg-[#E5E7EB] dark:bg-[#2A2C31] dark:text-[#D1D5DB] dark:hover:bg-[#34363C]'
+                            }`}
+                          >
+                            {isDone && <Check className="w-3 h-3" />}
+                            <span>{row.status}</span>
+                          </button>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-[#4B5563] dark:text-[#D1D5DB] whitespace-nowrap">
+                          {row.durasi_target}
+                        </td>
+                        <td className="px-3.5 py-2.5 text-center font-semibold tabular-nums text-[#1F2329] dark:text-[#F3F4F6]">
+                          {row.streak}
+                        </td>
+                        <td className="px-3.5 py-2.5 whitespace-nowrap">
+                          <div className="flex items-center gap-2 tabular-nums">
+                            <MiniProgressRing percent={row.progres_persen} />
+                            <span className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                              {row.progres}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-3.5 py-2.5 text-[#6B7280] dark:text-[#9CA3AF] min-w-[240px] max-w-[300px]">
+                          {row.catatan}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </section>
 
