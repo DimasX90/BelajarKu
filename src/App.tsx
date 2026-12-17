@@ -558,17 +558,14 @@ export default function App() {
       setTasks((prev) => [newTask, ...prev]);
       const hadConfiguredGroq = Boolean(aiSettings.groqApiKey.trim()) && !aiSettings.simulationMode;
       const showFallbackWarning = parsed.source === 'simulasi' && hadConfiguredGroq && parsed.fallbackReason;
-      const sourceLabel =
-        parsed.source === 'groq'
-          ? `Groq (${parsed.modelUsed || aiSettings.groqModel || 'openai/gpt-oss-120b'})`
-          : 'Simulasi';
+      const suffix = parsed.source === 'simulasi' ? ' · Simulasi' : '';
       notify(
         showFallbackWarning ? 'Tugas Ditambahkan (Simulasi)' : 'Tugas Ditambahkan',
         showFallbackWarning
           ? `"${newTask.title}" ditambahkan secara lokal (${parsed.fallbackReason}).`
           : `"${newTask.title}" (${newTask.category}${
               newTask.durationMinutes > 0 ? `, ${newTask.durationMinutes} mnt` : ''
-            } · ${sourceLabel})`,
+            }${suffix})`,
         showFallbackWarning ? 'warning' : 'success'
       );
     } finally {
