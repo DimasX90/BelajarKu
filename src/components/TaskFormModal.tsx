@@ -36,7 +36,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   const [title, setTitle] = useState('');
   const [category, setCategory] = useState<TaskCategory>('Matematika');
   const [priority, setPriority] = useState<Priority>('Medium');
-  const [durationInput, setDurationInput] = useState('30');
+  const [durationInput, setDurationInput] = useState('');
   const [dueDateTime, setDueDateTime] = useState(`${getLocalDateKey()}T19:00`);
   const [reminderMinutesBefore, setReminderMinutesBefore] = useState<number>(0);
   const [notes, setNotes] = useState('');
@@ -49,7 +49,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setTitle(editingTask.title);
       setCategory(editingTask.category);
       setPriority(editingTask.priority);
-      setDurationInput(String(editingTask.durationMinutes));
+      setDurationInput(editingTask.durationMinutes > 0 ? String(editingTask.durationMinutes) : '');
       setDueDateTime(editingTask.dueDateTime || `${getLocalDateKey()}T19:00`);
       setReminderMinutesBefore(editingTask.reminderMinutesBefore ?? 0);
       setNotes(editingTask.notes || '');
@@ -57,7 +57,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       setTitle('');
       setCategory('Matematika');
       setPriority('Medium');
-      setDurationInput('30');
+      setDurationInput('');
       setDueDateTime(`${getLocalDateKey()}T19:00`);
       setReminderMinutesBefore(0);
       setNotes('');
@@ -73,11 +73,15 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
       return;
     }
     const parsedDuration = parseInt(durationInput, 10);
+    const durationMinutes =
+      Number.isFinite(parsedDuration) && parsedDuration > 0
+        ? Math.max(5, Math.min(240, parsedDuration))
+        : 0;
     onSave({
       title: title.trim(),
       category,
       priority,
-      durationMinutes: Math.max(5, Math.min(240, Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : 25)),
+      durationMinutes,
       dueDateTime,
       reminderMinutesBefore,
       notes: notes.trim(),
@@ -162,13 +166,13 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="task-duration" className="block text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] mb-1.5">
-                Estimasi Durasi (menit)
+                Estimasi Durasi (menit, opsional)
               </label>
               <input
                 id="task-duration"
                 type="text"
                 inputMode="numeric"
-                placeholder="0"
+                placeholder="Opsional (mis. 30)"
                 value={durationInput}
                 onChange={(e) => setDurationInput(sanitizeNumericInput(e.target.value))}
                 onBlur={() => {

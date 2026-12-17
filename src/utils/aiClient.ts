@@ -92,6 +92,43 @@ async function callGroqAPI(
   return await directRes.json();
 }
 
+function parseQuickAddPayloadToTask(
+  content: string,
+  rawText: string,
+  localResult: ReturnType<typeof parseQuickAddLocally>
+) {
+  const parsed = extractJSONFromText(content) as Record<string, unknown>;
+  const category = VALID_CATEGORIES.includes(parsed.category as TaskCategory)
+    ? (parsed.category as TaskCategory)
+    : localResult.category;
+  const priority = VALID_PRIORITIES.includes(parsed.priority as Priority)
+    ? (parsed.priority as Priority)
+    : localResult.priority;
+  const rawAiDuration =
+    typeof parsed.durationMinutes === 'number'
+      ? parsed.durationMinutes
+      : typeof parsed.durationMinutes === 'string' && parsed.durationMinutes.trim() !== ''
+      ? Number(parsed.durationMinutes)
+      : NaN;
+  const durationMinutes =
+    Number.isFinite(rawAiDuration) && rawAiDuration >= 5
+      ? Math.min(240, Math.round(rawAiDuration))
+      : localResult.durationMinutes;
+  const dueDateTime = reconcileQuickAddDueDateTime(
+    rawText,
+    parsed.dueDateTime,
+    localResult.dueDateTime
+  );
+
+  return {
+    title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : localResult.title,
+    category,
+    priority,
+    durationMinutes,
+    dueDateTime,
+  };
+}
+
 export async function parseQuickAddWithAI(
   rawText: string,
   settings: AISettings
@@ -102,6 +139,7 @@ export async function parseQuickAddWithAI(
   durationMinutes: number;
   dueDateTime: string;
   source: 'groq' | 'simulasi';
+  modelUsed?: string;
   fallbackReason?: string;
 }> {
   const localResult = parseQuickAddLocally(rawText);
@@ -115,12 +153,11 @@ export async function parseQuickAddWithAI(
 
   try {
     const liveTime = buildLiveLocalTimeContext();
+    const quickAddSystemPrompt =
+      `Ekstrak detail tugas dari teks Bahasa Indonesia menjadi JSON valid (hanya JSON, tanpa markdown atau teks lain): { "title": string, "category": "Matematika"|"IPA / Sains"|"Bahasa"|"Pemrograman"|"Sejarah"|"Umum", "priority": "High"|"Medium"|"Low", "durationMinutes": number, "dueDateTime": "YYYY-MM-DDTHH:mm" }. Untuk title: bersihkan keterangan jam/tanggal/prioritas/durasi agar judul tugas rapi. Untuk durationMinutes: jika pengguna menuliskan lama/durasi waktu, pakai angka tersebut dalam menit; jika pengguna TIDAK menuliskan durasinya, perkirakan sendiri secara cerdas dan realistis dalam menit (rentang 5-240) sesuai jenis serta kompleksitas kegiatannya, jangan menyamaratakan semua tugas menjadi 30 menit. WAJIB ikuti kalender lokal berikut (jangan pakai waktu UTC atau tanggal lain): ${liveTime.summary}. Jika disebut "hari ini", gunakan ${liveTime.localDateKey}. Jika "besok", gunakan ${liveTime.tomorrowDateKey}. Jika "lusa", gunakan ${liveTime.dayAfterDateKey}.`;
+
     const data = await callGroqAPI(settings, [
-      {
-        role: 'system',
-        content:
-          `Ekstrak detail tugas dari teks Bahasa Indonesia menjadi JSON valid (hanya JSON, tanpa teks lain): { "title": string, "category": "Matematika"|"IPA / Sains"|"Bahasa"|"Pemrograman"|"Sejarah"|"Umum", "priority": "High"|"Medium"|"Low", "durationMinutes": number, "dueDateTime": "YYYY-MM-DDTHH:mm" }. WAJIB ikuti kalender lokal berikut (jangan pakai waktu UTC atau tanggal lain): ${liveTime.summary} Jika disebut "hari ini", gunakan ${liveTime.localDateKey}. Jika "besok", gunakan ${liveTime.tomorrowDateKey}. Jika "lusa", gunakan ${liveTime.dayAfterDateKey}.`,
-      },
+      { role: 'system', content: quickAddSystemPrompt },
       { role: 'user', content: rawText },
     ]);
 
@@ -129,30 +166,11 @@ export async function parseQuickAddWithAI(
       return { ...localResult, source: 'simulasi', fallbackReason: 'Groq tidak mengembalikan konten.' };
     }
 
-    const parsed = extractJSONFromText(content) as Record<string, unknown>;
-    const category = VALID_CATEGORIES.includes(parsed.category as TaskCategory)
-      ? (parsed.category as TaskCategory)
-      : localResult.category;
-    const priority = VALID_PRIORITIES.includes(parsed.priority as Priority)
-      ? (parsed.priority as Priority)
-      : localResult.priority;
-    const durationMinutes =
-      typeof parsed.durationMinutes === 'number' && parsed.durationMinutes >= 5
-        ? Math.min(240, Math.round(parsed.durationMinutes))
-        : localResult.durationMinutes;
-    const dueDateTime = reconcileQuickAddDueDateTime(
-      rawText,
-      parsed.dueDateTime,
-      localResult.dueDateTime
-    );
-
+    const parsedFields = parseQuickAddPayloadToTask(content, rawText, localResult);
     return {
-      title: typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : localResult.title,
-      category,
-      priority,
-      durationMinutes,
-      dueDateTime,
+      ...parsedFields,
       source: 'groq',
+      modelUsed: settings.groqModel || 'openai/gpt-oss-120b',
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Koneksi Groq gagal';
@@ -403,7 +421,13 @@ async function callGeminiDirectFromBrowser(
   }>,
   settings: AISettings,
   onChunk?: (partialText: string) => void,
-  parentSignal?: AbortSignal
+  parentSignal?: AbortSignal,
+  options?: {
+    preferredModel?: string;
+    systemInstruction?: string;
+    responseMimeType?: 'application/json';
+    temperature?: number;
+  }
 ): Promise<{
   reply: string;
   source: 'gemini' | 'simulasi';
@@ -426,7 +450,7 @@ async function callGeminiDirectFromBrowser(
   const contents = buildDirectGeminiContents(messages);
   const candidates = Array.from(
     new Set([
-      ...getGeminiCandidateModels(settings.geminiModel),
+      ...getGeminiCandidateModels(options?.preferredModel || settings.geminiModel),
       ...PUBLIC_GEMINI_REST_FALLBACKS,
     ])
   );
@@ -448,16 +472,20 @@ async function callGeminiDirectFromBrowser(
     parentSignal?.addEventListener('abort', onParentAbort, { once: true });
 
     const liveTime = buildLiveLocalTimeContext();
+    const baseSystemText = options?.systemInstruction?.trim() || GEMINI_SYSTEM_INSTRUCTION;
     const bodyPayload = JSON.stringify({
       systemInstruction: {
         parts: [
           {
-            text: `${GEMINI_SYSTEM_INSTRUCTION}\n\nInformasi waktu nyata di perangkat pengguna: ${liveTime.summary}`,
+            text: `${baseSystemText}\n\nInformasi waktu nyata di perangkat pengguna: ${liveTime.summary}`,
           },
         ],
       },
       contents,
-      generationConfig: { temperature: 0.4 },
+      generationConfig: {
+        temperature: options?.temperature ?? 0.4,
+        ...(options?.responseMimeType ? { responseMimeType: options.responseMimeType } : {}),
+      },
     });
 
     try {

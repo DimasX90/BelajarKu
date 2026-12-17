@@ -494,9 +494,17 @@ test('buildLiveLocalTimeContext and reconcileQuickAddDueDateTime prevent UTC/LLM
   const localParsed = parseQuickAddLocally('mandi jam 7.00 pagi hari ini', earlyMorningLocal);
   assert.equal(localParsed.dueDateTime, '2026-12-17T07:00');
   assert.equal(localParsed.title.toLowerCase(), 'mandi');
+  assert.equal(localParsed.durationMinutes, 15);
 
-  const nightParsed = parseQuickAddLocally('belajar matematika jam 8 malam besok', earlyMorningLocal);
-  assert.equal(nightParsed.dueDateTime, '2026-12-18T20:00');
+  const untimedChore = parseQuickAddLocally('Merapikan kamar tidur', earlyMorningLocal);
+  assert.equal(untimedChore.durationMinutes, 20);
+
+  const untimedMath = parseQuickAddLocally('Latihan soal Matematika', earlyMorningLocal);
+  assert.equal(untimedMath.durationMinutes, 45);
+
+  const hourTask = parseQuickAddLocally('belajar 1 jam besok jam 8 malam', earlyMorningLocal);
+  assert.equal(hourTask.durationMinutes, 60);
+  assert.equal(hourTask.dueDateTime, '2026-12-18T20:00');
 
   // Even if Groq AI mistakenly outputs yesterday's UTC date 2026-12-16, reconcile enforces 2026-12-17
   const reconciled = reconcileQuickAddDueDateTime(

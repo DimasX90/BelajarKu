@@ -189,23 +189,30 @@ export function generateLocalSmartSchedule(
     else if (hoursLeft <= 72) urgencyScore = 45;
     else urgencyScore = 15;
 
-    // Slight quick-win boost for <= 30 min tasks when priority is equal
-    const quickWinBonus = task.durationMinutes <= 30 ? 10 : 0;
+    // Slight quick-win boost for timed <= 30 min tasks when priority is equal
+    const hasDuration = task.durationMinutes > 0;
+    const quickWinBonus = hasDuration && task.durationMinutes <= 30 ? 10 : 0;
     const totalScore = pScore + urgencyScore + quickWinBonus;
 
     let reason = '';
     if (hoursLeft <= 0) {
       reason = `Sudah melewati tenggat, prioritas ${task.priority.toLowerCase()} perlu diselesaikan segera.`;
     } else if (task.priority === 'High' && hoursLeft <= 24) {
-      reason = `Prioritas tinggi dengan tenggat kurang dari 24 jam (${task.durationMinutes} mnt).`;
+      reason = hasDuration
+        ? `Prioritas tinggi dengan tenggat kurang dari 24 jam (${task.durationMinutes} mnt).`
+        : 'Prioritas tinggi dengan tenggat kurang dari 24 jam.';
     } else if (task.priority === 'High') {
-      reason = `Prioritas tinggi dan butuh konsentrasi terstruktur (${task.durationMinutes} mnt).`;
+      reason = hasDuration
+        ? `Prioritas tinggi dan butuh konsentrasi terstruktur (${task.durationMinutes} mnt).`
+        : 'Prioritas tinggi dan butuh diselesaikan segera.';
     } else if (hoursLeft <= 24) {
       reason = `Tenggat hari ini/besok, selesaikan sebelum menumpuk.`;
-    } else if (task.durationMinutes <= 25) {
+    } else if (hasDuration && task.durationMinutes <= 25) {
       reason = `Tugas singkat (${task.durationMinutes} mnt), ideal untuk menjaga momentum fokus.`;
     } else {
-      reason = `Prioritas ${task.priority.toLowerCase()} dengan jadwal masih leluasa (${task.durationMinutes} mnt).`;
+      reason = hasDuration
+        ? `Prioritas ${task.priority.toLowerCase()} dengan jadwal masih leluasa (${task.durationMinutes} mnt).`
+        : `Prioritas ${task.priority.toLowerCase()} dengan jadwal masih leluasa.`;
     }
 
     return {
@@ -410,6 +417,67 @@ export function reconcileQuickAddDueDateTime(
   return `${datePart}T${timePart}`;
 }
 
+export function hasExplicitDurationInText(rawText: string): boolean {
+  const text = rawText.trim();
+  if (/(\d+)\s*(menit|mnt|min)\b/i.test(text)) return true;
+  if (/\bsetengah\s+jam\b/i.test(text)) return true;
+  const hourMatches = Array.from(text.matchAll(/(\d+(?:[.,]\d+)?)\s*jam\b/gi));
+  return hourMatches.some((m) => {
+    const idx = m.index ?? 0;
+    const before = text.slice(Math.max(0, idx - 8), idx).toLowerCase();
+    return !/\b(?:jam|pukul)\s*$/.test(before);
+  });
+}
+
+export function estimateTaskDurationMinutes(
+  rawText: string,
+  category: TaskCategory,
+  priority: Priority
+): number {
+  const text = rawText.toLowerCase();
+
+  // Quick personal hygiene / worship rituals
+  if (/\b(gosok\s*gigi|sikat\s*gigi|wudhu|cuci\s*muka|minum\s*obat|sholat|shalat|doa)\b/i.test(text)) {
+    return 10;
+  }
+  if (/\b(mandi|sarapan|ganti\s*baju|siapkan\s*tas|cuci\s*tangan)\b/i.test(text)) {
+    return 15;
+  }
+  if (/\b(merapikan|rapikan|beres|sapu|pel|cuci\s*piring|jemur|lipat|kamar|tempat\s*tidur)\b/i.test(text)) {
+    return 20;
+  }
+
+  // Deep projects, coding, exam prep, workouts
+  if (/\b(project|proyek|skripsi|aplikasi|tryout|uts|uas|ujian|presentasi|makalah|gym)\b/i.test(text)) {
+    return 60;
+  }
+  if (/\b(olahraga|lari|jogging|workout|senam|coding|program|pemrograman|web|algoritma)\b/i.test(text)) {
+    return 45;
+  }
+
+  // Short reading / memorization / review
+  if (/\b(hafal|hafalan|kosakata|catatan|ringkas|membaca|baca|artikel|review)\b/i.test(text)) {
+    return 25;
+  }
+
+  // Exercises / homework
+  if (/\b(latihan|soal|pr|tugas|kuis|quiz|esai|essay)\b/i.test(text)) {
+    return category === 'Matematika' || category === 'IPA / Sains' || category === 'Pemrograman'
+      ? 45
+      : 35;
+  }
+
+  if (category === 'Matematika' || category === 'IPA / Sains' || category === 'Pemrograman') {
+    return 45;
+  }
+  if (category === 'Bahasa' || category === 'Sejarah') {
+    return 30;
+  }
+  if (priority === 'High') return 35;
+  if (priority === 'Low') return 15;
+  return 25;
+}
+
 export function parseQuickAddLocally(
   rawText: string,
   now: Date = new Date()
@@ -430,23 +498,7 @@ export function parseQuickAddLocally(
     priority = 'Low';
   }
 
-  // Detect duration in minutes or hours
-  let durationMinutes = 30;
-  const minMatch = text.match(/(\d+)\s*(menit|mnt|min)\b/i);
-  const hourMatch = text.match(/(\d+)\s*(jam)\b/i);
-  if (minMatch) {
-    durationMinutes = Math.min(240, Math.max(5, parseInt(minMatch[1], 10)));
-  } else if (hourMatch && !/jam\s+\d/i.test(text)) {
-    durationMinutes = Math.min(240, Math.max(15, parseInt(hourMatch[1], 10) * 60));
-  }
-
-  // Detect date using real local calendar
-  const targetDateKey = resolveExplicitDateKeyFromIndonesianText(text, now) || getLocalDateKey(now);
-
-  // Detect time like "jam 19:00", "jam 7.00 pagi", "pukul 08.30", "16:00"
-  const timeStr = extractExplicitTimeFromIndonesianText(text) || '19:00';
-
-  // Detect category
+  // Detect category first so duration estimation can leverage it
   let category: TaskCategory = 'Umum';
   if (/\b(matematika|kalkulus|aljabar|integral|geometri|statistika)\b/i.test(text)) {
     category = 'Matematika';
@@ -460,11 +512,43 @@ export function parseQuickAddLocally(
     category = 'Sejarah';
   }
 
+  // Detect explicit duration in minutes or hours; auto-estimate realistically if omitted
+  let durationMinutes = 0;
+  const minMatch = text.match(/(\d+)\s*(menit|mnt|min)\b/i);
+  const halfHourMatch = text.match(/\bsetengah\s+jam\b/i);
+  const hourMatches = Array.from(text.matchAll(/(\d+(?:[.,]\d+)?)\s*jam\b/gi));
+  const validHourMatch = hourMatches.find((m) => {
+    const idx = m.index ?? 0;
+    const before = text.slice(Math.max(0, idx - 8), idx).toLowerCase();
+    return !/\b(?:jam|pukul)\s*$/.test(before);
+  });
+
+  if (minMatch) {
+    durationMinutes = Math.min(240, Math.max(5, parseInt(minMatch[1], 10)));
+  } else if (halfHourMatch) {
+    durationMinutes = 30;
+  } else if (validHourMatch) {
+    const rawHours = parseFloat(validHourMatch[1].replace(',', '.'));
+    if (Number.isFinite(rawHours) && rawHours > 0) {
+      durationMinutes = Math.min(240, Math.max(15, Math.round(rawHours * 60)));
+    }
+  } else {
+    durationMinutes = estimateTaskDurationMinutes(text, category, priority);
+  }
+
+  // Detect date using real local calendar
+  const targetDateKey = resolveExplicitDateKeyFromIndonesianText(text, now) || getLocalDateKey(now);
+
+  // Detect time like "jam 19:00", "jam 7.00 pagi", "pukul 08.30", "16:00"
+  const timeStr = extractExplicitTimeFromIndonesianText(text) || '19:00';
+
   // Clean extracted modifiers from title while keeping readable core title
   let cleanTitle = text
     .replace(/\bprioritas\s+(tinggi|sedang|rendah|high|medium|low)\b/gi, '')
     .replace(/\b(tinggi|urgent|low|high)\b/gi, '')
     .replace(/\b\d+\s*(menit|mnt|min)\b/gi, '')
+    .replace(/\bsetengah\s+jam\b/gi, '')
+    .replace(/\b\d+(?:[.,]\d+)?\s*jam\b/gi, '')
     .replace(/\b(hari\s+ini|hr\s+ini|pagi\s+ini|siang\s+ini|sore\s+ini|malam\s+ini|besok|lusa|minggu\s+depan)\b/gi, '')
     .replace(/(?:jam|pukul)\s*\d{1,2}(?:[:.]\d{2})?(?:\s*(?:pagi|siang|sore|malam))?/gi, '')
     .replace(/\s{2,}/g, ' ')
@@ -768,11 +852,11 @@ export function generateICSContent(tasks: TaskItem[]): string {
   for (const task of tasks) {
     const start = task.dueDateTime ? new Date(task.dueDateTime) : new Date();
     const validStart = Number.isNaN(start.getTime()) ? new Date() : start;
-    const end = new Date(validStart.getTime() + (task.durationMinutes || 30) * 60 * 1000);
+    const end = new Date(validStart.getTime() + (task.durationMinutes > 0 ? task.durationMinutes : 30) * 60 * 1000);
     const descriptionParts = [
       `Kategori: ${task.category}`,
       `Prioritas: ${task.priority}`,
-      `Durasi: ${task.durationMinutes} menit`,
+      ...(task.durationMinutes > 0 ? [`Durasi: ${task.durationMinutes} menit`] : []),
     ];
     if (task.pomodoroPlan) {
       descriptionParts.push(`Rencana Pomodoro: ${task.pomodoroPlan.summary}`);
@@ -807,12 +891,12 @@ export function generateICSContent(tasks: TaskItem[]): string {
 export function buildGoogleCalendarUrl(task: TaskItem): string {
   const start = task.dueDateTime ? new Date(task.dueDateTime) : new Date();
   const validStart = Number.isNaN(start.getTime()) ? new Date() : start;
-  const end = new Date(validStart.getTime() + (task.durationMinutes || 30) * 60 * 1000);
+  const end = new Date(validStart.getTime() + (task.durationMinutes > 0 ? task.durationMinutes : 30) * 60 * 1000);
   const dates = `${formatICSDateUTC(validStart)}/${formatICSDateUTC(end)}`;
   const details = [
     `Kategori: ${task.category}`,
     `Prioritas: ${task.priority}`,
-    `Estimasi: ${task.durationMinutes} menit`,
+    task.durationMinutes > 0 ? `Estimasi: ${task.durationMinutes} menit` : '',
     task.pomodoroPlan ? `Pomodoro: ${task.pomodoroPlan.summary}` : '',
     task.notes ? `Catatan: ${task.notes}` : '',
   ]

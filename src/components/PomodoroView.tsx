@@ -494,7 +494,7 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                   {activeTasks.map((t) => (
                     <option key={t.id} value={`task:${t.id}`}>
                       {t.isCurrentFocus ? '★ ' : ''}
-                      {t.title} ({t.durationMinutes} mnt)
+                      {t.title}{t.durationMinutes > 0 ? ` (${t.durationMinutes} mnt)` : ''}
                     </option>
                   ))}
                 </optgroup>

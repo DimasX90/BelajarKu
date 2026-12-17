@@ -400,12 +400,14 @@ export const TasksView: React.FC<TasksViewProps> = ({
                             </span>
                             Prioritas {task.priority}
                           </span>
-                          <span className="inline-flex items-center ml-3">
-                            <span aria-hidden="true" className="w-3 text-center -ml-3 select-none">
-                              ·
+                          {task.durationMinutes > 0 && (
+                            <span className="inline-flex items-center ml-3">
+                              <span aria-hidden="true" className="w-3 text-center -ml-3 select-none">
+                                ·
+                              </span>
+                              {task.durationMinutes} mnt
                             </span>
-                            {task.durationMinutes} mnt
-                          </span>
+                          )}
                         </div>
                       </div>
 

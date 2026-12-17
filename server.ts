@@ -65,6 +65,8 @@ app.post('/api/ai/gemini', async (req, res) => {
       customApiKey,
       stream,
       clientTimeContext,
+      systemInstruction: customSystemInstruction,
+      responseMimeType,
     }: {
       messages?: Array<{
         role?: string;
@@ -76,6 +78,8 @@ app.post('/api/ai/gemini', async (req, res) => {
       customApiKey?: string;
       stream?: boolean;
       clientTimeContext?: string;
+      systemInstruction?: string;
+      responseMimeType?: string;
     } = req.body ?? {};
 
     const normalizedContents: Array<{ role: 'user' | 'model'; parts: GeminiPart[] }> = [];
@@ -154,12 +158,16 @@ app.post('/api/ai/gemini', async (req, res) => {
 
     const candidateModels = getGeminiCandidateModels(model);
     const baseInstruction =
-      'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar.';
+      typeof customSystemInstruction === 'string' && customSystemInstruction.trim()
+        ? customSystemInstruction.trim().slice(0, 4000)
+        : 'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar.';
     const safeTimeContext =
       typeof clientTimeContext === 'string' && clientTimeContext.trim()
         ? `\n\nInformasi waktu nyata di perangkat pengguna: ${clientTimeContext.trim().slice(0, 400)}`
         : '';
     const systemInstruction = `${baseInstruction}${safeTimeContext}`;
+    const safeResponseMimeType =
+      responseMimeType === 'application/json' ? 'application/json' : undefined;
 
     if (stream) {
       res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -259,6 +267,7 @@ app.post('/api/ai/gemini', async (req, res) => {
             abortSignal: controller.signal,
             thinkingConfig: { thinkingLevel: getThinkingLevelForModel(candidate) },
             systemInstruction,
+            ...(safeResponseMimeType ? { responseMimeType: safeResponseMimeType } : {}),
           },
         });
         clearTimeout(timeoutTimer);

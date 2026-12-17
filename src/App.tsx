@@ -308,7 +308,7 @@ export default function App() {
           setBanner({
             id: `${Date.now()}-${task.id}`,
             title: `Pengingat Tugas: ${task.title}`,
-            message: `${timingText} · ${task.category} (${task.durationMinutes} mnt)`,
+            message: `${timingText} · ${task.category}${task.durationMinutes > 0 ? ` (${task.durationMinutes} mnt)` : ''}`,
             variant: 'info',
           });
           playPomodoroChime(false);
@@ -317,7 +317,7 @@ export default function App() {
           if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
             try {
               new Notification(`BelajarKu: ${task.title}`, {
-                body: `${timingText} (${task.durationMinutes} menit)`,
+                body: `${timingText}${task.durationMinutes > 0 ? ` (${task.durationMinutes} menit)` : ''}`,
                 icon: '/pwa-192x192.png',
               });
             } catch {
@@ -558,13 +558,17 @@ export default function App() {
       setTasks((prev) => [newTask, ...prev]);
       const hadConfiguredGroq = Boolean(aiSettings.groqApiKey.trim()) && !aiSettings.simulationMode;
       const showFallbackWarning = parsed.source === 'simulasi' && hadConfiguredGroq && parsed.fallbackReason;
+      const sourceLabel =
+        parsed.source === 'groq'
+          ? `Groq (${parsed.modelUsed || aiSettings.groqModel || 'openai/gpt-oss-120b'})`
+          : 'Simulasi';
       notify(
         showFallbackWarning ? 'Tugas Ditambahkan (Simulasi)' : 'Tugas Ditambahkan',
         showFallbackWarning
           ? `"${newTask.title}" ditambahkan secara lokal (${parsed.fallbackReason}).`
-          : `"${newTask.title}" (${newTask.category}, ${newTask.durationMinutes} mnt · ${
-              parsed.source === 'groq' ? 'Groq AI' : 'Simulasi'
-            })`,
+          : `"${newTask.title}" (${newTask.category}${
+              newTask.durationMinutes > 0 ? `, ${newTask.durationMinutes} mnt` : ''
+            } · ${sourceLabel})`,
         showFallbackWarning ? 'warning' : 'success'
       );
     } finally {
