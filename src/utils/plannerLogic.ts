@@ -831,6 +831,24 @@ function formatICSDateUTC(date: Date): string {
   return `${y}${m}${d}T${hh}${mm}${ss}Z`;
 }
 
+function formatICSDateLocal(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  const ss = String(date.getSeconds()).padStart(2, '0');
+  return `${y}${m}${d}T${hh}${mm}${ss}`;
+}
+
+function getLocalTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta';
+  } catch {
+    return 'Asia/Jakarta';
+  }
+}
+
 function escapeICSText(value: string): string {
   return value
     .replace(/\\/g, '\\\\')
@@ -892,7 +910,7 @@ export function buildGoogleCalendarUrl(task: TaskItem): string {
   const start = task.dueDateTime ? new Date(task.dueDateTime) : new Date();
   const validStart = Number.isNaN(start.getTime()) ? new Date() : start;
   const end = new Date(validStart.getTime() + (task.durationMinutes > 0 ? task.durationMinutes : 30) * 60 * 1000);
-  const dates = `${formatICSDateUTC(validStart)}/${formatICSDateUTC(end)}`;
+  const dates = `${formatICSDateLocal(validStart)}/${formatICSDateLocal(end)}`;
   const details = [
     `Kategori: ${task.category}`,
     `Prioritas: ${task.priority}`,
@@ -907,6 +925,7 @@ export function buildGoogleCalendarUrl(task: TaskItem): string {
     action: 'TEMPLATE',
     text: task.title,
     dates,
+    ctz: getLocalTimeZone(),
     details,
   });
 
@@ -1196,7 +1215,8 @@ export function getHabitCalendarEvents(
     const params = new URLSearchParams({
       action: 'TEMPLATE',
       text: summary,
-      dates: `${formatICSDateUTC(start)}/${formatICSDateUTC(end)}`,
+      dates: `${formatICSDateLocal(start)}/${formatICSDateLocal(end)}`,
+      ctz: getLocalTimeZone(),
       recur: `RRULE:${rrule}`,
       details: description,
     });

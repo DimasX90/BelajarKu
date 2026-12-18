@@ -178,7 +178,7 @@ export default async function handler(req: VercelReq, res: ServerResponse): Prom
     const baseInstruction =
       customSystemInstruction && customSystemInstruction.trim()
         ? customSystemInstruction.trim().slice(0, 4000)
-        : 'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar.';
+        : 'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar. Gunakan format Markdown yang rapi (berikan spasi setelah tanda baca sebelum/sesudah **tebal**) dan tulis semua rumus, variabel berindeks, serta pangkat dalam format LaTeX ($...$ untuk sebaris atau $$...$$ untuk baris khusus, misalnya $V_{\\text{ef}}$, $V_{\\text{rms}}$, $V_m$, $I_{\\text{ef}}$).';
     const safeTimeContext =
       clientTimeContext && clientTimeContext.trim()
         ? `\n\nInformasi waktu nyata di perangkat pengguna: ${clientTimeContext.trim().slice(0, 400)}`

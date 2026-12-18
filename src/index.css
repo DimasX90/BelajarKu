@@ -34,14 +34,26 @@
   }
 }
 
+.assistant-markdown {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .assistant-markdown .katex-display {
   overflow-x: auto;
   overflow-y: hidden;
   max-width: 100%;
   margin: 0.5rem 0;
   padding: 0.25rem 0;
+  -webkit-overflow-scrolling: touch;
+}
+
+.assistant-markdown .katex-display > .katex {
+  white-space: nowrap;
 }
 
 .assistant-markdown .katex {
-  font-size: 1em;
+  font-size: 1.04em;
+  color: inherit;
+  max-width: 100%;
 }

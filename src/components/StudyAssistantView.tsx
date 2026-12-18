@@ -153,20 +153,20 @@ function prepareImageAttachment(file: File, fallbackMimeType: string): Promise<{
         const srcW = img.width || 1;
         const srcH = img.height || 1;
 
-        // Build crisp preview (<= 640px) so tapped images remain readable even across reloads
+        // Build crisp preview (<= 960px) so tapped images remain readable even across reloads
         let previewDataUrl: string | undefined;
-        const thumbScale = Math.min(1, 640 / Math.max(srcW, srcH));
+        const thumbScale = Math.min(1, 960 / Math.max(srcW, srcH));
         const thumbCanvas = document.createElement('canvas');
         thumbCanvas.width = Math.max(1, Math.round(srcW * thumbScale));
         thumbCanvas.height = Math.max(1, Math.round(srcH * thumbScale));
         const thumbCtx = thumbCanvas.getContext('2d');
         if (thumbCtx) {
           thumbCtx.drawImage(img, 0, 0, thumbCanvas.width, thumbCanvas.height);
-          previewDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.72);
+          previewDataUrl = thumbCanvas.toDataURL('image/jpeg', 0.82);
         }
 
-        const maxDim = 1440;
-        const needsResize = Math.max(srcW, srcH) > maxDim || file.size > 300 * 1024;
+        const maxDim = 1800;
+        const needsResize = Math.max(srcW, srcH) > maxDim || file.size > 800 * 1024;
         if (!needsResize) {
           URL.revokeObjectURL(url);
           readFileAsBase64(file)
@@ -205,7 +205,7 @@ function prepareImageAttachment(file: File, fallbackMimeType: string): Promise<{
         }
 
         ctx.drawImage(img, 0, 0, targetW, targetH);
-        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.88);
         URL.revokeObjectURL(url);
 
         const commaIdx = compressedDataUrl.indexOf(',');
@@ -867,8 +867,8 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div key={msg.id} className="flex flex-col items-start gap-1">
-                <div className="max-w-[92%] sm:max-w-[88%] rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-3 text-sm leading-relaxed overflow-hidden">
+              <div key={msg.id} className="flex flex-col items-start gap-1 w-full min-w-0">
+                <div className="max-w-[94%] sm:max-w-[88%] min-w-0 rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-3 text-sm leading-relaxed overflow-hidden">
                   <AssistantMarkdown content={msg.text} />
                 </div>
                 {msg.source === 'simulasi' && msg.fallbackReason && (
@@ -882,8 +882,8 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
         )}
 
         {isLoading && (
-          <div className="flex justify-start">
-            <div className="max-w-[92%] sm:max-w-[88%] rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-2.5 text-sm leading-relaxed overflow-hidden">
+          <div className="flex justify-start w-full min-w-0">
+            <div className="max-w-[94%] sm:max-w-[88%] min-w-0 rounded-2xl rounded-bl-md bg-[#F5F6F8] dark:bg-[#24262B] text-[#1F2329] dark:text-[#F3F4F6] px-4 py-2.5 text-sm leading-relaxed overflow-hidden">
               {streamingReply ? (
                 <AssistantMarkdown content={streamingReply} />
               ) : (
