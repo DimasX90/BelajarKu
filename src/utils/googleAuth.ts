@@ -33,6 +33,8 @@ export interface GoogleAuthErrorInfo {
   code?: string;
   rawDetail?: string;
   isPopupBlocked: boolean;
+  unauthorizedDomain?: string;
+  firebaseSettingsUrl?: string;
 }
 
 export function describeGoogleAuthError(err: unknown): GoogleAuthErrorInfo {
@@ -64,14 +66,20 @@ export function describeGoogleAuthError(err: unknown): GoogleAuthErrorInfo {
         rawDetail,
         isPopupBlocked: true,
       };
-    case 'auth/unauthorized-domain':
+    case 'auth/unauthorized-domain': {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      const settingsUrl = `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/settings`;
       return {
-        message:
-          'Alamat halaman ini belum diizinkan untuk masuk dengan Google. Buka aplikasi dari tautan resmi yang terdaftar atau periksa Authorized Domains di Firebase.',
+        message: host
+          ? `Domain "${host}" belum diizinkan untuk masuk dengan Google. Tambahkan domain tersebut di menu Authentication → Settings → Authorized domains pada Firebase (gratis, tanpa kartu debit), lalu coba lagi.`
+          : 'Alamat halaman ini belum diizinkan untuk masuk dengan Google. Tambahkan domain aplikasi ini di Authorized domains Firebase, lalu coba lagi.',
         code,
-        rawDetail,
+        rawDetail: [rawDetail, host ? `Domain: ${host}` : ''].filter(Boolean).join('\n'),
         isPopupBlocked: false,
+        unauthorizedDomain: host || undefined,
+        firebaseSettingsUrl: settingsUrl,
       };
+    }
     case 'auth/operation-not-allowed':
       return {
         message:

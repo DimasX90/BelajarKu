@@ -422,12 +422,47 @@ export const NotesView: React.FC<NotesViewProps> = ({
                         Coba Tanpa Pop-up
                       </button>
                     )}
+                    {authError.unauthorizedDomain && (
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (navigator.clipboard && authError.unauthorizedDomain) {
+                              void navigator.clipboard
+                                .writeText(authError.unauthorizedDomain)
+                                .then(() =>
+                                  onNotify(
+                                    'Domain Disalin',
+                                    `"${authError.unauthorizedDomain}" siap ditempel di Authorized domains Firebase.`,
+                                    'success'
+                                  )
+                                )
+                                .catch(() => {});
+                            }
+                          }}
+                          className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg border border-[#DE4C3A]/45 bg-white dark:bg-[#1E1F22] text-[#DE4C3A] text-xs font-semibold hover:bg-[#DE4C3A]/8 cursor-pointer"
+                        >
+                          Salin Domain
+                        </button>
+                        {authError.firebaseSettingsUrl && (
+                          <a
+                            href={authError.firebaseSettingsUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold hover:bg-[#C93F2E] transition-colors"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                            <span>Buka Pengaturan Firebase</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
                     {authError.rawDetail && (
                       <details className="pt-1 border-t border-[#DE4C3A]/20">
                         <summary className="cursor-pointer font-medium select-none">
                           Detail teknis
                         </summary>
-                        <p className="mt-1 text-[11px] font-mono break-words [overflow-wrap:anywhere]">
+                        <p className="mt-1 text-[11px] font-mono whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
                           {authError.rawDetail}
                         </p>
                       </details>
