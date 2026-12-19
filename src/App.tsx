@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   BellOff,
   BellRing,
+  BookOpen,
   CheckSquare,
   Flame,
   GraduationCap,
@@ -18,8 +19,11 @@ import type {
   AppTab,
   ChatMessage,
   ChatSession,
+  GoogleDocFileSummary,
   HabitItem,
   InAppBanner,
+  NoteItem,
+  NoteTemplateId,
   Priority,
   ProfileId,
   SmartScheduleItem,
@@ -52,10 +56,17 @@ import { PomodoroView } from './components/PomodoroView';
 import { usePomodoroTimer, type PomodoroTarget } from './hooks/usePomodoroTimer';
 import { sendSystemNotification } from './utils/notifications';
 import { StudyAssistantView } from './components/StudyAssistantView';
+import { NotesView } from './components/NotesView';
 import { SettingsView } from './components/SettingsView';
 import { ProfilePinModal } from './components/ProfilePinModal';
 import { InAppBannerBar } from './components/InAppBannerBar';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import {
+  createSeedNotes,
+  moveNoteByDirection,
+  normalizeNoteOrders,
+  reorderNoteByIds,
+} from './utils/notesLogic';
 
 const THEME_KEY = 'belajarku_theme';
 const SETTINGS_KEY = 'belajarku_ai_settings';
@@ -79,6 +90,14 @@ function getTasksKey(profile: ProfileId) {
 
 function getHabitsKey(profile: ProfileId) {
   return `belajarku_habits_${profile}`;
+}
+
+function getNotesKey(profile: ProfileId) {
+  return `belajarku_notes_${profile}`;
+}
+
+function getSyncedDocsKey(profile: ProfileId) {
+  return `belajarku_synced_docs_${profile}`;
 }
 
 function getChatSessionsKey(profile: ProfileId) {
@@ -154,6 +173,12 @@ export default function App() {
   );
   const [habits, setHabits] = useState<HabitItem[]>(() =>
     loadJSON(getHabitsKey(activeProfile), createSeedHabits(activeProfile))
+  );
+  const [notes, setNotes] = useState<NoteItem[]>(() =>
+    normalizeNoteOrders(loadJSON(getNotesKey(activeProfile), createSeedNotes(activeProfile)))
+  );
+  const [syncedDocsMeta, setSyncedDocsMeta] = useState<GoogleDocFileSummary[]>(() =>
+    loadJSON<GoogleDocFileSummary[]>(getSyncedDocsKey(activeProfile), [])
   );
 
   const [aiSettings, setAiSettings] = useState<AISettings>(() => {
@@ -241,6 +266,22 @@ export default function App() {
       // ignore
     }
   }, [habits, activeProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getNotesKey(activeProfile), JSON.stringify(notes));
+    } catch {
+      // ignore
+    }
+  }, [notes, activeProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getSyncedDocsKey(activeProfile), JSON.stringify(syncedDocsMeta));
+    } catch {
+      // ignore
+    }
+  }, [syncedDocsMeta, activeProfile]);
 
   useEffect(() => {
     try {
@@ -478,6 +519,8 @@ export default function App() {
     setActiveProfile(nextProfile);
     setTasks(loadJSON(getTasksKey(nextProfile), createSeedTasks(nextProfile)));
     setHabits(loadJSON(getHabitsKey(nextProfile), createSeedHabits(nextProfile)));
+    setNotes(normalizeNoteOrders(loadJSON(getNotesKey(nextProfile), createSeedNotes(nextProfile))));
+    setSyncedDocsMeta(loadJSON<GoogleDocFileSummary[]>(getSyncedDocsKey(nextProfile), []));
     const nextSessions = loadJSON<ChatSession[]>(getChatSessionsKey(nextProfile), []);
     setChatSessions(nextSessions);
     setActiveChatSessionId(resolveInitialChatId(nextProfile, nextSessions));
@@ -770,6 +813,92 @@ export default function App() {
     notify('Kebiasaan Dihapus', 'Data kebiasaan dihapus dari profil ini.', 'info');
   };
 
+  // Notes handlers
+  const handleCreateNote = (payload: {
+    title: string;
+    category: TaskCategory;
+    templateId: NoteTemplateId;
+    content: string;
+    tags: string[];
+  }): NoteItem => {
+    const now = new Date().toISOString();
+    const created: NoteItem = {
+      id: `note-${Date.now()}`,
+      ...payload,
+      order: notes.length,
+      createdAt: now,
+      updatedAt: now,
+    };
+    setNotes((prev) => {
+      const normalized = normalizeNoteOrders(prev);
+      return [...normalized, { ...created, order: normalized.length }];
+    });
+    notify('Catatan Disimpan', `"${payload.title}" ditambahkan ke daftar catatan.`, 'success');
+    return created;
+  };
+
+  const handleUpdateNote = (
+    noteId: string,
+    payload: {
+      title: string;
+      category: TaskCategory;
+      templateId: NoteTemplateId;
+      content: string;
+      tags: string[];
+    }
+  ): NoteItem => {
+    const now = new Date().toISOString();
+    const existing = notes.find((n) => n.id === noteId);
+    const updated: NoteItem = existing
+      ? { ...existing, ...payload, updatedAt: now }
+      : {
+          id: noteId,
+          ...payload,
+          order: notes.length,
+          createdAt: now,
+          updatedAt: now,
+        };
+    setNotes((prev) =>
+      prev.map((n) => (n.id === noteId ? { ...n, ...payload, updatedAt: now } : n))
+    );
+    notify('Catatan Diperbarui', `Perubahan pada "${payload.title}" disimpan.`, 'success');
+    return updated;
+  };
+
+  const handleDeleteNote = (noteId: string) => {
+    setNotes((prev) => normalizeNoteOrders(prev.filter((n) => n.id !== noteId)));
+    notify('Catatan Dihapus', 'Catatan telah dihapus dari BelajarKu.', 'info');
+  };
+
+  const handleMoveNote = (noteId: string, direction: 'up' | 'down') => {
+    setNotes((prev) => moveNoteByDirection(prev, noteId, direction));
+  };
+
+  const handleReorderNotes = (draggedId: string, targetId: string) => {
+    setNotes((prev) => reorderNoteByIds(prev, draggedId, targetId));
+  };
+
+  const handleStampSyncedNotes = (noteIds: string[], docId: string, docTitle: string) => {
+    const now = new Date().toISOString();
+    const idSet = new Set(noteIds);
+    setNotes((prev) =>
+      prev.map((n) =>
+        idSet.has(n.id)
+          ? { ...n, syncedDocId: docId, syncedDocTitle: docTitle, syncedAt: now }
+          : n
+      )
+    );
+    setSyncedDocsMeta((prev) => {
+      const next: GoogleDocFileSummary = {
+        id: docId,
+        name: docTitle,
+        modifiedTime: now,
+        webViewLink: `https://docs.google.com/document/d/${docId}/edit`,
+      };
+      return [next, ...prev.filter((d) => d.id !== docId)].slice(0, 25);
+    });
+  };
+
   const handleCompletePomodoroFocus = (target: PomodoroTarget) => {
     const todayKey = getLocalDateKey();
     if (target.kind === 'habit') {
@@ -820,6 +949,7 @@ export default function App() {
   const navItems: { id: AppTab; label: string; shortLabel: string; icon: React.ReactNode }[] = [
     { id: 'tasks', label: 'Tugas & Jadwal', shortLabel: 'Tugas', icon: <CheckSquare className="w-5 h-5" /> },
     { id: 'habits', label: 'Habit Tracker', shortLabel: 'Kebiasaan', icon: <Flame className="w-5 h-5" /> },
+    { id: 'notes', label: 'Catatan & Buku', shortLabel: 'Catatan', icon: <BookOpen className="w-5 h-5" /> },
     { id: 'pomodoro', label: 'Fokus Pomodoro', shortLabel: 'Fokus', icon: <Timer className="w-5 h-5" /> },
     { id: 'assistant', label: 'Asisten Belajar AI', shortLabel: 'Asisten', icon: <Sparkles className="w-5 h-5" /> },
     { id: 'settings', label: 'Setelan', shortLabel: 'Setelan', icon: <Settings className="w-5 h-5" /> },
@@ -1139,6 +1269,20 @@ export default function App() {
                 />
               )}
 
+              {activeTab === 'notes' && (
+                <NotesView
+                  notes={notes}
+                  localSyncedDocs={syncedDocsMeta}
+                  onCreateNote={handleCreateNote}
+                  onUpdateNote={handleUpdateNote}
+                  onDeleteNote={handleDeleteNote}
+                  onMoveNote={handleMoveNote}
+                  onReorderNotes={handleReorderNotes}
+                  onStampSyncedNotes={handleStampSyncedNotes}
+                  onNotify={notify}
+                />
+              )}
+
               {activeTab === 'pomodoro' && (
                 <PomodoroView
                   tasks={tasks}
@@ -1227,7 +1371,7 @@ export default function App() {
       {/* Mobile Bottom Tab Bar (<= 64px) */}
       <nav
         aria-label="Navigasi bawah seluler"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 dark:bg-[#1E1F22]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#2A2C31] grid grid-cols-5 items-center"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-white/95 dark:bg-[#1E1F22]/95 backdrop-blur-md border-t border-[#E5E7EB] dark:border-[#2A2C31] grid grid-cols-6 items-center"
       >
         {navItems.map((item) => {
           const active = activeTab === item.id;

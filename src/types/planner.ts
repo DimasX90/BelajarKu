@@ -151,6 +151,32 @@ export interface ChatSession {
   updatedAt: string; // ISO string
 }
 
+export type NoteTemplateId = 'bab' | 'pelajaran' | 'referensi' | 'kosong';
+
+export type NoteSortMode = 'manual' | 'updated_desc' | 'title_asc' | 'category';
+
+export interface NoteItem {
+  id: string;
+  title: string;
+  category: TaskCategory;
+  templateId: NoteTemplateId;
+  content: string;
+  tags: string[];
+  order: number;
+  createdAt: string; // ISO string
+  updatedAt: string; // ISO string
+  syncedDocId?: string;
+  syncedDocTitle?: string;
+  syncedAt?: string; // ISO string
+}
+
+export interface GoogleDocFileSummary {
+  id: string;
+  name: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+}
+
 export interface InAppBanner {
   id: string;
   title: string;
@@ -158,5 +184,5 @@ export interface InAppBanner {
   variant: 'success' | 'info' | 'warning';
 }
 
-export type AppTab = 'tasks' | 'habits' | 'pomodoro' | 'assistant' | 'settings';
+export type AppTab = 'tasks' | 'habits' | 'notes' | 'pomodoro' | 'assistant' | 'settings';
 export type TaskFilterView = 'today' | 'upcoming' | 'all';
