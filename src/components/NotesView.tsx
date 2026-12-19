@@ -34,9 +34,12 @@ import {
 } from '../utils/notesLogic';
 import {
   clearWorkspaceToken,
+  describeGoogleAuthError,
   initGoogleAuth,
   signInWithGoogleWorkspace,
+  signInWithGoogleWorkspaceRedirect,
   signOutGoogleWorkspace,
+  type GoogleAuthErrorInfo,
 } from '../utils/googleAuth';
 import {
   getGoogleDocUrl,
@@ -119,7 +122,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<GoogleAuthErrorInfo | null>(null);
   const [docsList, setDocsList] = useState<GoogleDocFileSummary[]>([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(false);
   const [docsError, setDocsError] = useState<{
@@ -165,7 +168,11 @@ export const NotesView: React.FC<NotesViewProps> = ({
       if (err instanceof GoogleWorkspaceAuthError) {
         clearWorkspaceToken();
         setAccessToken(null);
-        setAuthError(err.message);
+        setAuthError({
+          message: err.message,
+          rawDetail: 'HTTP 401: Access token expired or revoked',
+          isPopupBlocked: false,
+        });
         setDocsList([]);
       } else if (err instanceof GoogleApiDisabledError) {
         setDisabledApiNotice({
@@ -195,6 +202,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
       (signedInUser, token) => {
         setGoogleUser(signedInUser);
         setAccessToken(token);
+        setAuthError(null);
         setIsCheckingAuth(false);
         void fetchDocs(token);
       },
@@ -202,6 +210,10 @@ export const NotesView: React.FC<NotesViewProps> = ({
         setGoogleUser(null);
         setAccessToken(null);
         setDocsList([]);
+        setIsCheckingAuth(false);
+      },
+      (errInfo) => {
+        setAuthError(errInfo);
         setIsCheckingAuth(false);
       }
     );
@@ -223,11 +235,20 @@ export const NotesView: React.FC<NotesViewProps> = ({
         );
         await fetchDocs(res.accessToken);
       }
-    } catch {
-      setAuthError(
-        'Proses masuk dibatalkan atau pop-up diblokir. Izinkan pop-up lalu coba kembali.'
-      );
+    } catch (err) {
+      setAuthError(describeGoogleAuthError(err));
     } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleGoogleSignInRedirect = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleWorkspaceRedirect();
+    } catch (err) {
+      setAuthError(describeGoogleAuthError(err));
       setIsSigningIn(false);
     }
   };
@@ -387,7 +408,31 @@ export const NotesView: React.FC<NotesViewProps> = ({
                   menjadi dokumen materi rapi di Google Docs dan Google Drive Anda.
                 </p>
                 {authError && (
-                  <p className="text-xs text-[#DE4C3A] pt-1">{authError}</p>
+                  <div className="mt-2 rounded-xl border border-[#DE4C3A]/30 bg-[#FFF5F3] dark:bg-[#2F1D1B] p-3 text-xs text-[#991B1B] dark:text-[#FCA5A5] space-y-2 min-w-0 overflow-hidden">
+                    <p className="leading-relaxed break-words [overflow-wrap:anywhere]">
+                      {authError.message}
+                    </p>
+                    {authError.isPopupBlocked && (
+                      <button
+                        type="button"
+                        onClick={() => void handleGoogleSignInRedirect()}
+                        disabled={isSigningIn}
+                        className="inline-flex items-center justify-center px-3 py-1.5 rounded-lg border border-[#DE4C3A]/45 bg-white dark:bg-[#1E1F22] text-[#DE4C3A] text-xs font-semibold hover:bg-[#DE4C3A]/8 cursor-pointer disabled:opacity-50"
+                      >
+                        Coba Tanpa Pop-up
+                      </button>
+                    )}
+                    {authError.rawDetail && (
+                      <details className="pt-1 border-t border-[#DE4C3A]/20">
+                        <summary className="cursor-pointer font-medium select-none">
+                          Detail teknis
+                        </summary>
+                        <p className="mt-1 text-[11px] font-mono break-words [overflow-wrap:anywhere]">
+                          {authError.rawDetail}
+                        </p>
+                      </details>
+                    )}
+                  </div>
                 )}
               </div>
             </div>
@@ -922,14 +967,18 @@ export const NotesView: React.FC<NotesViewProps> = ({
         accessToken={accessToken}
         userEmail={googleUser?.email}
         isSigningIn={isSigningIn}
-        authError={authError}
+        authError={authError?.message ?? null}
         docsList={mergedDocsList}
         isLoadingDocs={isLoadingDocs}
         onSignIn={handleGoogleSignIn}
         onAuthExpired={(msg) => {
           clearWorkspaceToken();
           setAccessToken(null);
-          setAuthError(msg);
+          setAuthError({
+            message: msg,
+            rawDetail: 'HTTP 401: Access token expired or revoked',
+            isPopupBlocked: false,
+          });
         }}
         onRefreshDocs={() => (accessToken ? fetchDocs(accessToken) : Promise.resolve())}
         onClose={() => setSyncModalOpen(false)}
