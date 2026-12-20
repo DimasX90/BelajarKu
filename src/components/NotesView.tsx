@@ -27,7 +27,6 @@ import {
   formatIndonesianShortDate,
   getNoteTemplate,
   NOTE_CATEGORIES,
-  NOTE_TEMPLATES,
   normalizeNoteCategory,
   sortNotes,
   stripMarkdownPreview,
@@ -476,14 +475,14 @@ export const NotesView: React.FC<NotesViewProps> = ({
             </div>
           </div>
         ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
                 <div className="w-8 h-8 rounded-xl bg-[#4285F4]/12 text-[#4285F4] flex items-center justify-center shrink-0">
                   <FileText className="w-4 h-4" />
                 </div>
-                <div className="min-w-0">
-                  <p className="text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs sm:text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6] truncate">
                     Google Docs Terhubung
                   </p>
                   <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] truncate">
@@ -491,23 +490,27 @@ export const NotesView: React.FC<NotesViewProps> = ({
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => void fetchDocs(accessToken)}
                   disabled={isLoadingDocs}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer disabled:opacity-50"
+                  title="Segarkan daftar dokumen"
+                  aria-label="Segarkan daftar dokumen Google Docs"
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer disabled:opacity-50 min-h-[34px]"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isLoadingDocs ? 'animate-spin' : ''}`} />
-                  <span>Segarkan</span>
+                  <span className="hidden sm:inline">Segarkan</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleGoogleSignOut()}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs font-medium text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#DE4C3A] hover:border-[#DE4C3A]/40 cursor-pointer"
+                  title="Putuskan koneksi Google Docs"
+                  aria-label="Putuskan koneksi Google Docs"
+                  className="inline-flex items-center gap-1 px-2 sm:px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs font-medium text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#DE4C3A] hover:border-[#DE4C3A]/40 cursor-pointer min-h-[34px]"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>Putuskan</span>
+                  <span className="hidden sm:inline">Putuskan</span>
                 </button>
               </div>
             </div>
@@ -621,41 +624,6 @@ export const NotesView: React.FC<NotesViewProps> = ({
         )}
       </section>
 
-      {/* Quick Template Row */}
-      <section className="space-y-2">
-        <div className="px-0.5">
-          <h2 className="text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-            Mulai Cepat dari Template Catatan
-          </h2>
-          <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-            Ketuk kartu di bawah untuk langsung membuat catatan baru dengan struktur terkait.
-          </p>
-        </div>
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
-          {NOTE_TEMPLATES.map((tpl) => (
-            <button
-              key={tpl.id}
-              type="button"
-              onClick={() => handleOpenNewNote(tpl.id)}
-              className="text-left p-3.5 rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] hover:border-[#DE4C3A]/50 transition-colors cursor-pointer flex flex-col justify-between gap-2 min-w-0"
-            >
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-start justify-between gap-1.5">
-                  <span className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6] break-words">
-                    {tpl.label}
-                  </span>
-                  <Plus className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0 mt-0.5" />
-                </div>
-                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] line-clamp-2 leading-snug break-words">
-                  {tpl.description}
-                </p>
-              </div>
-              <span className="text-[11px] font-medium text-[#DE4C3A]">Pakai template</span>
-            </button>
-          ))}
-        </div>
-      </section>
-
       {/* Filter, Search, Sort & Selection Controls */}
       <div className="flex flex-col md:flex-row md:items-center gap-2.5">
         <div className="relative flex-1">
@@ -742,7 +710,7 @@ export const NotesView: React.FC<NotesViewProps> = ({
             </h3>
             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
               {notes.length === 0
-                ? 'Pilih salah satu template di atas untuk mulai menulis materi buku pertama Anda.'
+                ? 'Ketuk tombol Catatan Baru di atas, lalu pilih template yang Anda inginkan untuk mulai menulis.'
                 : 'Coba ubah kata kunci pencarian atau filter kategori.'}
             </p>
           </div>

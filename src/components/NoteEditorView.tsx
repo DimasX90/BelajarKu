@@ -805,14 +805,14 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
             <h1 className="font-display text-sm sm:text-base font-bold text-[#1F2329] dark:text-[#F3F4F6] truncate">
               {title.trim() ? title.trim() : activeNote ? 'Catatan' : 'Catatan Baru'}
             </h1>
-            <p className="text-[11px] flex items-center gap-1.5 truncate">
-              <span className="text-[#6B7280] dark:text-[#9CA3AF] shrink-0">
+            <p className="text-[11px] flex items-center gap-1.5 min-w-0">
+              <span className="hidden sm:inline text-[#6B7280] dark:text-[#9CA3AF] shrink-0">
                 Bab {currentChapterNumber}
               </span>
-              <span className="text-[#D1D5DB] dark:text-[#4B5563]">·</span>
-              <span className={`inline-flex items-center gap-1 font-medium truncate ${statusToneClass}`}>
+              <span className="hidden sm:inline text-[#D1D5DB] dark:text-[#4B5563]">·</span>
+              <span className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${statusToneClass}`}>
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
-                <span className="truncate">{statusText}</span>
+                <span>{statusText}</span>
               </span>
             </p>
           </div>
