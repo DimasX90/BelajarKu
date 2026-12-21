@@ -63,6 +63,7 @@ export async function sendSystemNotification({
           tag,
           renotify: Boolean(tag),
           requireInteraction,
+          silent: false,
           vibrate,
         };
         await registration.showNotification(title, options);
@@ -79,6 +80,7 @@ export async function sendSystemNotification({
       icon: '/pwa-192x192.png',
       tag,
       requireInteraction,
+      silent: false,
     });
     return true;
   } catch {

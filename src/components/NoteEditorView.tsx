@@ -905,6 +905,40 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                 <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug">
                   {activeTpl.description}
                 </p>
+
+                {/* Live mini outline of what changes inside Materi when switching template */}
+                {(() => {
+                  const headings = activeTpl.content
+                    .split('\n')
+                    .map((line) => line.trim())
+                    .filter((line) => line.startsWith('## '))
+                    .map((line) => line.replace(/^##\s+/, ''));
+                  return (
+                    <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <p className="text-[10px] font-semibold uppercase tracking-wide text-[#9CA3AF]">
+                          Isi Kerangka: {activeTpl.shortLabel}
+                        </p>
+                        <p className="text-[11px] text-[#374151] dark:text-[#D1D5DB] leading-relaxed break-words">
+                          {headings.length > 0
+                            ? headings.join(' · ')
+                            : 'Halaman kosong — bebas menulis dari nol.'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          document
+                            .getElementById('note-materi-section')
+                            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className="text-[11px] font-semibold text-[#DE4C3A] hover:underline cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        Lihat Materi ↓
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Title */}
@@ -924,7 +958,7 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                     setTitle(e.target.value);
                     if (error) setError('');
                   }}
-                  placeholder="Contoh: Pengantar Fisika Modern"
+                  placeholder={`Contoh: ${activeTpl.defaultTitle}`}
                   className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#18191A] text-sm text-[#1F2329] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#DE4C3A]"
                 />
                 {error && <p className="text-xs text-[#DE4C3A]">{error}</p>}
@@ -993,7 +1027,10 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
         </section>
 
         {/* Note Reading Card with Clear Fullscreen Edit Trigger */}
-        <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] overflow-hidden">
+        <section
+          id="note-materi-section"
+          className="scroll-mt-32 rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] overflow-hidden"
+        >
           <div className="px-4 py-3 border-b border-[#F0F1F4] dark:border-[#2A2C31] flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">

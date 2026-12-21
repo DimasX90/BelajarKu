@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
@@ -275,6 +275,19 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   const [calendarSyncHabit, setCalendarSyncHabit] = useState<HabitItem | null>(null);
   const [showHabitProgressPanel, setShowHabitProgressPanel] = useState(false);
   const [selectedProgressHabitId, setSelectedProgressHabitId] = useState<string | null>(null);
+  const progressScrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const scrollProgressPane = (target: 'list' | 'card') => {
+    const container = progressScrollContainerRef.current;
+    if (!container) return;
+    if (target === 'list') {
+      container.scrollTo({ left: 0, behavior: 'smooth' });
+      return;
+    }
+    const maxScroll = Math.max(0, container.scrollWidth - container.clientWidth);
+    if (maxScroll > 0) {
+      container.scrollTo({ left: maxScroll, behavior: 'smooth' });
+    }
+  };
   const [notifPerm, setNotifPerm] = useState<AppNotificationPermission>(() =>
     getNotificationPermissionState()
   );
@@ -1009,7 +1022,15 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           <div className="flex flex-wrap items-center sm:justify-end gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setShowHabitProgressPanel((prev) => !prev)}
+              onClick={() =>
+                setShowHabitProgressPanel((prev) => {
+                  const next = !prev;
+                  if (next && !liveSheetRows.some((r) => r.habitId === selectedProgressHabitId)) {
+                    setSelectedProgressHabitId(liveSheetRows[0]?.habitId ?? null);
+                  }
+                  return next;
+                })
+              }
               disabled={liveSheetRows.length === 0}
               aria-expanded={showHabitProgressPanel}
               className={`inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm font-medium transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0 min-h-[42px] ${
@@ -1049,32 +1070,47 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
         </div>
 
         {showHabitProgressPanel && (
-          <div className="p-3 sm:p-4 space-y-4 bg-[#F6F8F7] dark:bg-[#17181A]">
+          <div className="p-3 sm:p-4 bg-[#F6F8F7] dark:bg-[#17181A]">
             {liveSheetRows.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#6B7280] dark:text-[#9CA3AF]">
                 Belum ada kebiasaan pada filter ini untuk ditampilkan.
               </div>
             ) : (() => {
-              const selectedIdx = liveSheetRows.findIndex(
+              const rawSelectedIdx = liveSheetRows.findIndex(
                 (r) => r.habitId === selectedProgressHabitId
               );
-              const selectedRow = selectedIdx >= 0 ? liveSheetRows[selectedIdx] : null;
-              const selectedHabit = selectedIdx >= 0 ? visibleHabits[selectedIdx] : undefined;
+              const selectedIdx = rawSelectedIdx >= 0 ? rawSelectedIdx : 0;
+              const selectedRow = liveSheetRows[selectedIdx];
+              const selectedHabit = visibleHabits[selectedIdx];
               const labelCellClass =
                 'px-3 py-2 text-[12px] font-medium text-[#6B7280] dark:text-[#9CA3AF] bg-[#FAFBFC] dark:bg-[#222428] border-r border-t border-[#E5E7EB] dark:border-[#2E3035] align-top break-words';
               const valueCellClass =
                 'px-3 py-2 text-[13px] font-normal leading-[1.45] text-[#1F2329] dark:text-[#F3F4F6] border-t border-[#E5E7EB] dark:border-[#2E3035] align-top break-words';
 
               return (
-                <>
-                  <div className="space-y-2">
-                    <p className="text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB]">
-                      Pilih kebiasaan untuk melihat kartu progresnya satu per satu ({liveSheetRows.length} kebiasaan):
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                <div
+                  ref={progressScrollContainerRef}
+                  className="flex flex-nowrap overflow-x-auto snap-x snap-mandatory gap-3 pb-1 no-scrollbar items-start md:grid md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] md:gap-4 md:overflow-visible md:snap-none md:pb-0"
+                >
+                  {/* Left Pane: Habit Selector List */}
+                  <div className="w-[88%] sm:w-[76%] md:w-auto shrink-0 snap-start space-y-2">
+                    <div className="flex items-center justify-between gap-2 min-h-[24px]">
+                      <p className="text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] truncate">
+                        Pilih kebiasaan ({liveSheetRows.length}):
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => scrollProgressPane('card')}
+                        className="md:hidden inline-flex items-center gap-0.5 text-xs font-medium text-[#DE4C3A] dark:text-[#F87171] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <span>Geser ke kartu</span>
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    </div>
+                    <div className="space-y-2">
                       {liveSheetRows.map((row, idx) => {
                         const sourceHabit = visibleHabits[idx];
-                        const isSelected = selectedProgressHabitId === row.habitId;
+                        const isSelected = selectedRow.habitId === row.habitId;
                         const isDone = row.status === 'Selesai';
                         const badgeText =
                           sourceHabit?.targetType === 'count' && !isDone
@@ -1085,11 +1121,10 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                           <button
                             key={row.habitId}
                             type="button"
-                            onClick={() =>
-                              setSelectedProgressHabitId((prev) =>
-                                prev === row.habitId ? null : row.habitId
-                              )
-                            }
+                            onClick={() => {
+                              setSelectedProgressHabitId(row.habitId);
+                              requestAnimationFrame(() => scrollProgressPane('card'));
+                            }}
                             aria-pressed={isSelected}
                             className={`w-full text-left px-3.5 py-2.5 rounded-xl border transition-colors cursor-pointer flex items-center justify-between gap-2.5 min-h-[46px] ${
                               isSelected
@@ -1100,16 +1135,25 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                             <span className="text-xs font-medium truncate min-w-0">
                               {idx + 1}. {row.nama_kebiasaan}
                             </span>
-                            <span
-                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium shrink-0 tabular-nums ${
-                                isSelected
-                                  ? 'bg-white/20 text-white'
-                                  : isDone
-                                  ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                                  : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#2A2C31] dark:text-[#D1D5DB]'
-                              }`}
-                            >
-                              {badgeText}
+                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium tabular-nums ${
+                                  isSelected
+                                    ? 'bg-white/20 text-white'
+                                    : isDone
+                                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                    : 'bg-[#F3F4F6] text-[#4B5563] dark:bg-[#2A2C31] dark:text-[#D1D5DB]'
+                                }`}
+                              >
+                                {badgeText}
+                              </span>
+                              <ChevronRight
+                                className={`w-3.5 h-3.5 shrink-0 ${
+                                  isSelected
+                                    ? 'text-white/90'
+                                    : 'text-[#9CA3AF] dark:text-[#6B7280]'
+                                }`}
+                              />
                             </span>
                           </button>
                         );
@@ -1117,162 +1161,178 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                     </div>
                   </div>
 
-                  {selectedRow && (
-                    <div className="pt-1">
-                      <div className="max-w-xl mx-auto rounded-xl border border-[#DCE3DF] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] overflow-hidden shadow-xs">
-                        <table className="w-full table-fixed border-collapse text-left">
-                          <colgroup>
-                            <col className="w-[34%]" />
-                            <col className="w-[66%]" />
-                          </colgroup>
-                          <thead>
-                            <tr className="bg-[#1B4332] text-white">
-                              <th colSpan={2} className="px-3 py-2.5 font-semibold">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-[13px] font-semibold leading-snug break-words min-w-0">
-                                    {selectedIdx + 1}. {selectedRow.nama_kebiasaan}
-                                  </span>
-                                  <div className="flex items-center gap-1.5 shrink-0">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        selectedHabit && onToggleDate(selectedHabit.id, todayKey)
-                                      }
-                                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer min-h-[28px] tabular-nums ${
-                                        selectedRow.status === 'Selesai'
-                                          ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-                                          : 'bg-white/95 text-[#1F2329] hover:bg-white'
-                                      }`}
-                                    >
-                                      {selectedRow.status === 'Selesai' && (
-                                        <Check className="w-3 h-3" />
-                                      )}
-                                      <span>
-                                        {selectedHabit?.targetType === 'count' &&
-                                        selectedRow.status !== 'Selesai'
-                                          ? `${getHabitDailyProgress(selectedHabit, todayKey).count}/${getHabitDailyProgress(selectedHabit, todayKey).target}`
-                                          : selectedRow.status}
-                                      </span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setSelectedProgressHabitId(null)}
-                                      aria-label={`Tutup kartu progres "${selectedRow.nama_kebiasaan}"`}
-                                      className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 cursor-pointer"
-                                    >
-                                      <X className="w-4 h-4" />
-                                    </button>
-                                  </div>
-                                </div>
-                              </th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Tanggal
-                              </th>
-                              <td className={`${valueCellClass} tabular-nums`}>
-                                {selectedRow.tanggal}
-                              </td>
-                            </tr>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Kategori
-                              </th>
-                              <td className={valueCellClass}>{selectedRow.kategori}</td>
-                            </tr>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Jadwal
-                              </th>
-                              <td
-                                className={`${valueCellClass} font-medium ${
-                                  selectedRow.terjadwal
-                                    ? 'text-emerald-700 dark:text-emerald-400'
-                                    : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                                }`}
-                              >
-                                {selectedRow.jadwal}
-                              </td>
-                            </tr>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Target
-                              </th>
-                              <td className={valueCellClass}>{selectedRow.durasi_target}</td>
-                            </tr>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Streak
-                              </th>
-                              <td className={valueCellClass}>
-                                <div className="flex items-center justify-between gap-2 tabular-nums">
-                                  <span className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
-                                    {selectedRow.streak} hari
-                                  </span>
-                                  <Flame className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
-                                </div>
-                              </td>
-                            </tr>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Progres
-                              </th>
-                              <td className={valueCellClass}>
-                                <div className="flex items-center justify-between gap-2 tabular-nums">
-                                  <span className="leading-snug">{selectedRow.progres}</span>
-                                  <MiniProgressRing percent={selectedRow.progres_persen} />
-                                </div>
-                              </td>
-                            </tr>
-                            <tr>
-                              <th scope="row" className={labelCellClass}>
-                                Catatan
-                              </th>
-                              <td
-                                className={`${valueCellClass} text-[#4B5563] dark:text-[#D1D5DB]`}
-                              >
-                                {selectedRow.catatan || '-'}
-                              </td>
-                            </tr>
-                          </tbody>
-                        </table>
-
-                        {liveSheetRows.length > 1 && (
-                          <div className="px-3 py-2 border-t border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFBFC] dark:bg-[#222428] flex items-center justify-between gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const prevIdx =
-                                  (selectedIdx - 1 + liveSheetRows.length) % liveSheetRows.length;
-                                setSelectedProgressHabitId(liveSheetRows[prevIdx].habitId);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] cursor-pointer"
-                            >
-                              <ChevronLeft className="w-3.5 h-3.5" />
-                              <span>Sebelumnya</span>
-                            </button>
-                            <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-                              {selectedIdx + 1} / {liveSheetRows.length}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const nextIdx = (selectedIdx + 1) % liveSheetRows.length;
-                                setSelectedProgressHabitId(liveSheetRows[nextIdx].habitId);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] cursor-pointer"
-                            >
-                              <span>Berikutnya</span>
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        )}
-                      </div>
+                  {/* Right Pane: Selected Habit Progress Card */}
+                  <div className="w-[92%] sm:w-[82%] md:w-auto shrink-0 snap-end space-y-2 md:sticky md:top-4">
+                    <div className="flex items-center justify-between gap-2 min-h-[24px]">
+                      <button
+                        type="button"
+                        onClick={() => scrollProgressPane('list')}
+                        className="md:hidden inline-flex items-center gap-0.5 text-xs font-medium text-[#DE4C3A] dark:text-[#F87171] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                        <span>Daftar kebiasaan</span>
+                      </button>
+                      <p className="hidden md:block text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB]">
+                        Kartu progres terpilih:
+                      </p>
+                      <span className="text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF] tabular-nums shrink-0">
+                        {selectedIdx + 1} / {liveSheetRows.length}
+                      </span>
                     </div>
-                  )}
-                </>
+
+                    <div className="rounded-xl border border-[#DCE3DF] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] overflow-hidden shadow-xs">
+                      <table className="w-full table-fixed border-collapse text-left">
+                        <colgroup>
+                          <col className="w-[34%]" />
+                          <col className="w-[66%]" />
+                        </colgroup>
+                        <thead>
+                          <tr className="bg-[#1B4332] text-white">
+                            <th colSpan={2} className="px-3 py-2.5 font-semibold">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[13px] font-semibold leading-snug break-words min-w-0">
+                                  {selectedIdx + 1}. {selectedRow.nama_kebiasaan}
+                                </span>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      selectedHabit && onToggleDate(selectedHabit.id, todayKey)
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors cursor-pointer min-h-[28px] tabular-nums ${
+                                      selectedRow.status === 'Selesai'
+                                        ? 'bg-emerald-500 text-white hover:bg-emerald-600'
+                                        : 'bg-white/95 text-[#1F2329] hover:bg-white'
+                                    }`}
+                                  >
+                                    {selectedRow.status === 'Selesai' && (
+                                      <Check className="w-3 h-3" />
+                                    )}
+                                    <span>
+                                      {selectedHabit?.targetType === 'count' &&
+                                      selectedRow.status !== 'Selesai'
+                                        ? `${getHabitDailyProgress(selectedHabit, todayKey).count}/${getHabitDailyProgress(selectedHabit, todayKey).target}`
+                                        : selectedRow.status}
+                                    </span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowHabitProgressPanel(false)}
+                                    aria-label="Tutup panel progres habit"
+                                    className="p-1 rounded-md text-white/80 hover:text-white hover:bg-white/15 cursor-pointer"
+                                  >
+                                    <X className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </div>
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Tanggal
+                            </th>
+                            <td className={`${valueCellClass} tabular-nums`}>
+                              {selectedRow.tanggal}
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Kategori
+                            </th>
+                            <td className={valueCellClass}>{selectedRow.kategori}</td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Jadwal
+                            </th>
+                            <td
+                              className={`${valueCellClass} font-medium ${
+                                selectedRow.terjadwal
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                              }`}
+                            >
+                              {selectedRow.jadwal}
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Target
+                            </th>
+                            <td className={valueCellClass}>{selectedRow.durasi_target}</td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Streak
+                            </th>
+                            <td className={valueCellClass}>
+                              <div className="flex items-center justify-between gap-2 tabular-nums">
+                                <span className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                                  {selectedRow.streak} hari
+                                </span>
+                                <Flame className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
+                              </div>
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Progres
+                            </th>
+                            <td className={valueCellClass}>
+                              <div className="flex items-center justify-between gap-2 tabular-nums">
+                                <span className="leading-snug">{selectedRow.progres}</span>
+                                <MiniProgressRing percent={selectedRow.progres_persen} />
+                              </div>
+                            </td>
+                          </tr>
+                          <tr>
+                            <th scope="row" className={labelCellClass}>
+                              Catatan
+                            </th>
+                            <td
+                              className={`${valueCellClass} text-[#4B5563] dark:text-[#D1D5DB]`}
+                            >
+                              {selectedRow.catatan || '-'}
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+
+                      {liveSheetRows.length > 1 && (
+                        <div className="px-3 py-2 border-t border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFBFC] dark:bg-[#222428] flex items-center justify-between gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const prevIdx =
+                                (selectedIdx - 1 + liveSheetRows.length) % liveSheetRows.length;
+                              setSelectedProgressHabitId(liveSheetRows[prevIdx].habitId);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] cursor-pointer"
+                          >
+                            <ChevronLeft className="w-3.5 h-3.5" />
+                            <span>Sebelumnya</span>
+                          </button>
+                          <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                            {selectedIdx + 1} / {liveSheetRows.length}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextIdx = (selectedIdx + 1) % liveSheetRows.length;
+                              setSelectedProgressHabitId(liveSheetRows[nextIdx].habitId);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#2C2E33] cursor-pointer"
+                          >
+                            <span>Berikutnya</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
               );
             })()}
           </div>

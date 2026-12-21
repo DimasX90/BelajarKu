@@ -4,7 +4,10 @@
 let sharedAudioCtx: AudioContext | null = null;
 let activeAlarmIntervalId: number | null = null;
 let silentKeepAliveAudio: HTMLAudioElement | null = null;
+let alarmBellAudio: HTMLAudioElement | null = null;
 let cachedSilentWavUrl: string | null = null;
+let cachedAlarmWavUrl: string | null = null;
+let isAlarmActive = false;
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -63,6 +66,84 @@ function getSilentWavDataUrl(): string {
   }
   cachedSilentWavUrl = `data:audio/wav;base64,${btoa(binary)}`;
   return cachedSilentWavUrl;
+}
+
+/**
+ * Synthesizes a warm four-note bell chime (C5 -> E5 -> G5 -> C6) into a standalone
+ * 16-bit mono PCM WAV data URI so it can play via an unlocked HTML <audio> element,
+ * which is much more reliable than Web Audio oscillators in background mobile tabs.
+ */
+function getAlarmBellWavDataUrl(): string {
+  if (cachedAlarmWavUrl) return cachedAlarmWavUrl;
+
+  const sampleRate = 16000;
+  const totalSeconds = 1.25;
+  const numSamples = Math.floor(sampleRate * totalSeconds);
+  const dataByteLength = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataByteLength);
+  const view = new DataView(buffer);
+
+  const writeAscii = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  };
+
+  writeAscii(0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLength, true);
+  writeAscii(8, 'WAVE');
+  writeAscii(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(36, 'data');
+  view.setUint32(40, dataByteLength, true);
+
+  const notes = [
+    { freq: 523.25, start: 0, duration: 0.34 },
+    { freq: 659.25, start: 0.14, duration: 0.34 },
+    { freq: 783.99, start: 0.28, duration: 0.38 },
+    { freq: 1046.5, start: 0.44, duration: 0.72 },
+  ];
+
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    let sample = 0;
+    for (const note of notes) {
+      const localT = t - note.start;
+      if (localT >= 0 && localT <= note.duration) {
+        const attack = Math.min(1, localT / 0.02);
+        const decay = Math.exp(-localT * 4.5);
+        const wave = Math.sin(2 * Math.PI * note.freq * localT) +
+          0.25 * Math.sin(4 * Math.PI * note.freq * localT);
+        sample += wave * 0.22 * attack * decay;
+      }
+    }
+    const clamped = Math.max(-1, Math.min(1, sample));
+    view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+  }
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  cachedAlarmWavUrl = `data:audio/wav;base64,${btoa(binary)}`;
+  return cachedAlarmWavUrl;
+}
+
+function getOrCreateAlarmAudio(): HTMLAudioElement | null {
+  if (typeof window === 'undefined') return null;
+  if (!alarmBellAudio) {
+    alarmBellAudio = new Audio(getAlarmBellWavDataUrl());
+    alarmBellAudio.preload = 'auto';
+    alarmBellAudio.setAttribute('playsinline', 'true');
+  }
+  return alarmBellAudio;
 }
 
 export interface BackgroundMediaOptions {
@@ -138,24 +219,45 @@ export function stopBackgroundAudioKeepAlive(): void {
 export function unlockPomodoroAudio(): void {
   try {
     const ctx = getAudioContext();
-    if (!ctx) return;
-    if (ctx.state === 'suspended') {
-      ctx.resume().catch(() => {});
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.01);
     }
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
-    osc.connect(gain);
-    gain.connect(ctx.destination);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.01);
+
+    // Prime the dedicated HTML <audio> alarm bell element on user gesture
+    const bell = getOrCreateAlarmAudio();
+    if (bell && bell.paused) {
+      const prevMuted = bell.muted;
+      bell.muted = true;
+      const p = bell.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          if (!isAlarmActive) {
+            bell.pause();
+            bell.currentTime = 0;
+            bell.muted = prevMuted;
+          }
+        }).catch(() => {
+          bell.muted = prevMuted;
+        });
+      } else {
+        bell.muted = prevMuted;
+      }
+    }
   } catch {
     // ignore
   }
 }
 
-export function playPomodoroChime(muted: boolean): void {
-  if (muted) return;
+function playWebAudioChimeFallback(): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
@@ -199,6 +301,29 @@ export function playPomodoroChime(muted: boolean): void {
   } catch {
     // Ignore audio context errors when browser blocks autoplay before gesture
   }
+}
+
+export function playPomodoroChime(muted: boolean): void {
+  if (muted) return;
+  isAlarmActive = true;
+  try {
+    const bell = getOrCreateAlarmAudio();
+    if (bell) {
+      bell.muted = false;
+      bell.volume = 0.9;
+      bell.currentTime = 0;
+      const p = bell.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          playWebAudioChimeFallback();
+        });
+      }
+      return;
+    }
+  } catch {
+    // Fall back to Web Audio API below
+  }
+  playWebAudioChimeFallback();
 }
 
 function scheduleChecklistNotes(ctx: AudioContext): void {
@@ -259,10 +384,19 @@ export function triggerHapticPulse(muted: boolean): void {
 }
 
 export function stopPomodoroAlarmLoop(): void {
+  isAlarmActive = false;
   if (typeof window === 'undefined') return;
   if (activeAlarmIntervalId !== null) {
     window.clearInterval(activeAlarmIntervalId);
     activeAlarmIntervalId = null;
+  }
+  try {
+    if (alarmBellAudio) {
+      alarmBellAudio.pause();
+      alarmBellAudio.currentTime = 0;
+    }
+  } catch {
+    // ignore
   }
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
