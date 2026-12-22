@@ -26,6 +26,7 @@ import {
   Play,
   Plus,
   Sparkles,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
@@ -38,6 +39,7 @@ import {
 import type {
   DayOfWeek,
   HabitColor,
+  HabitGoalItem,
   HabitIconName,
   HabitItem,
   HabitReminderTime,
@@ -60,9 +62,11 @@ import {
   isHabitScheduledOnDate,
 } from '../utils/plannerLogic';
 import { generateHabitLogsXLSX } from '../utils/spreadsheetExport';
+import { GoalsView } from './GoalsView';
 
 interface HabitsViewProps {
   habits: HabitItem[];
+  goals: HabitGoalItem[];
   onToggleDate: (habitId: string, dateKey: string) => void;
   onToggleSlot: (habitId: string, dateKey: string, slotId: string) => void;
   onStepCount: (habitId: string, dateKey: string, delta: 1 | -1) => void;
@@ -70,6 +74,11 @@ interface HabitsViewProps {
   onQuickAddSholat5?: () => void;
   onEditHabit: (habit: HabitItem) => void;
   onDeleteHabit: (habitId: string) => void;
+  onOpenNewGoal: () => void;
+  onEditGoal: (goal: HabitGoalItem) => void;
+  onDeleteGoal: (goalId: string) => void;
+  onToggleGoalCompleted: (goalId: string) => void;
+  onToggleGoalMilestone: (goalId: string, milestoneId: string) => void;
   onStartPomodoroForHabit: (habit: HabitItem) => void;
   onNotify?: (title: string, message: string, variant?: 'success' | 'info' | 'warning') => void;
 }
@@ -261,6 +270,7 @@ const MiniProgressRing: React.FC<{ percent: number }> = ({ percent }) => {
 
 export const HabitsView: React.FC<HabitsViewProps> = ({
   habits,
+  goals,
   onToggleDate,
   onToggleSlot,
   onStepCount,
@@ -268,9 +278,15 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   onQuickAddSholat5,
   onEditHabit,
   onDeleteHabit,
+  onOpenNewGoal,
+  onEditGoal,
+  onDeleteGoal,
+  onToggleGoalCompleted,
+  onToggleGoalMilestone,
   onStartPomodoroForHabit,
   onNotify,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<'habits' | 'goals'>('habits');
   const [reminderFilter, setReminderFilter] = useState<'ALL' | HabitReminderTime>('ALL');
   const [calendarSyncHabit, setCalendarSyncHabit] = useState<HabitItem | null>(null);
   const [showHabitProgressPanel, setShowHabitProgressPanel] = useState(false);
@@ -456,46 +472,120 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight text-[#1F2329] dark:text-[#F3F4F6]">
-            Habit Tracker &amp; Konsistensi Belajar
+            {activeSubTab === 'goals'
+              ? 'Tujuan & Target Jangka Panjang'
+              : 'Habit Tracker & Konsistensi Belajar'}
           </h1>
           <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 max-w-xl">
-            Catat rutinitas belajar maupun ibadah beberapa kali sehari, pantau progres langsung, dan sinkronkan ke Google Calendar.
+            {activeSubTab === 'goals'
+              ? 'Tetapkan target mingguan atau bulanan yang terhubung langsung dengan kebiasaan harian Anda.'
+              : 'Catat rutinitas belajar maupun ibadah beberapa kali sehari, pantau progres langsung, dan sinkronkan ke Google Calendar.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          {!hasWorship5Habit && onQuickAddSholat5 && (
+          {activeSubTab === 'habits' ? (
+            <>
+              {!hasWorship5Habit && onQuickAddSholat5 && (
+                <button
+                  type="button"
+                  onClick={onQuickAddSholat5}
+                  className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-sm font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+                >
+                  <Moon className="w-4 h-4 shrink-0" />
+                  <span>+ Sholat 5 Waktu</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleBulkExportHabitICS}
+                disabled={habits.length === 0}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              >
+                <CalendarPlus className="w-4 h-4 text-[#DE4C3A] shrink-0" />
+                <span>Sinkron Semua (.ICS)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onOpenNewHabit}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-sm font-medium hover:bg-[#C93F2E] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Kebiasaan Baru</span>
+              </button>
+            </>
+          ) : (
             <button
               type="button"
-              onClick={onQuickAddSholat5}
-              className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-sm font-medium text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-950/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              onClick={onOpenNewGoal}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-sm font-medium hover:bg-[#C93F2E] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
             >
-              <Moon className="w-4 h-4 shrink-0" />
-              <span>+ Sholat 5 Waktu</span>
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Tujuan Baru</span>
             </button>
           )}
-
-          <button
-            type="button"
-            onClick={handleBulkExportHabitICS}
-            disabled={habits.length === 0}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
-          >
-            <CalendarPlus className="w-4 h-4 text-[#DE4C3A] shrink-0" />
-            <span>Sinkron Semua (.ICS)</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenNewHabit}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-sm font-medium hover:bg-[#C93F2E] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Kebiasaan Baru</span>
-          </button>
         </div>
       </div>
 
+      {/* Dedicated Sub-Menu Switcher: Kebiasaan vs Tujuan (Goals) */}
+      <div
+        role="tablist"
+        aria-label="Sub-menu kebiasaan dan tujuan"
+        className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B] w-full sm:w-auto"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'habits'}
+          onClick={() => setActiveSubTab('habits')}
+          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+            activeSubTab === 'habits'
+              ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+              : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+          }`}
+        >
+          <Flame className={`w-4 h-4 shrink-0 ${activeSubTab === 'habits' ? 'text-[#DE4C3A]' : ''}`} />
+          <span>Kebiasaan</span>
+          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+            ({habits.length})
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'goals'}
+          onClick={() => setActiveSubTab('goals')}
+          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+            activeSubTab === 'goals'
+              ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+              : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+          }`}
+        >
+          <Target className={`w-4 h-4 shrink-0 ${activeSubTab === 'goals' ? 'text-[#DE4C3A]' : ''}`} />
+          <span>Tujuan (Goals)</span>
+          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+            ({goals.length})
+          </span>
+        </button>
+      </div>
+
+      {activeSubTab === 'goals' ? (
+        <GoalsView
+          goals={goals}
+          habits={habits}
+          onOpenNewGoal={onOpenNewGoal}
+          onEditGoal={onEditGoal}
+          onDeleteGoal={onDeleteGoal}
+          onToggleGoalCompleted={onToggleGoalCompleted}
+          onToggleMilestone={onToggleGoalMilestone}
+          onToggleHabitToday={onToggleDate}
+          onGoToHabits={() => setActiveSubTab('habits')}
+        />
+      ) : (
+        <>
       {/* Live Daily Schedule Loading Progress */}
       <section
         aria-label="Loading Progres Jadwal Hari Ini"
@@ -1338,6 +1428,8 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           </div>
         )}
       </section>
+        </>
+      )}
 
       {/* One-Click Calendar Sync Modal */}
       {calendarSyncHabit && (

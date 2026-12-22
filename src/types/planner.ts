@@ -115,6 +115,31 @@ export interface HabitStats {
   }[];
 }
 
+export type GoalDurationUnit = 'weeks' | 'months';
+
+export interface GoalMilestone {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
+export interface HabitGoalItem {
+  id: string;
+  title: string;
+  description?: string;
+  category: string;
+  color: HabitColor;
+  durationValue: number;
+  durationUnit: GoalDurationUnit;
+  startDate: string; // YYYY-MM-DD
+  targetDate: string; // YYYY-MM-DD
+  linkedHabitIds: string[];
+  targetCheckIns?: number; // undefined = auto-calculated from linked habits' schedule
+  milestones?: GoalMilestone[];
+  manualCompleted?: boolean;
+  createdAt: string; // ISO string
+}
+
 export type GroqModelId = 'openai/gpt-oss-120b' | 'llama-3.3-70b-versatile';
 export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.6-flash' | 'gemini-3.5-flash-lite';
 

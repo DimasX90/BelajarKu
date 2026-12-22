@@ -20,6 +20,7 @@ import type {
   ChatMessage,
   ChatSession,
   GoogleDocFileSummary,
+  HabitGoalItem,
   HabitItem,
   InAppBanner,
   NoteItem,
@@ -52,6 +53,8 @@ import { TaskFormModal } from './components/TaskFormModal';
 import { SmartScheduleModal } from './components/SmartScheduleModal';
 import { HabitsView } from './components/HabitsView';
 import { HabitFormModal } from './components/HabitFormModal';
+import { GoalFormModal } from './components/GoalFormModal';
+import { generateGoalId } from './utils/goalsLogic';
 import { PomodoroView } from './components/PomodoroView';
 import { usePomodoroTimer, type PomodoroTarget } from './hooks/usePomodoroTimer';
 import { sendSystemNotification } from './utils/notifications';
@@ -90,6 +93,10 @@ function getTasksKey(profile: ProfileId) {
 
 function getHabitsKey(profile: ProfileId) {
   return `belajarku_habits_${profile}`;
+}
+
+function getGoalsKey(profile: ProfileId) {
+  return `belajarku_goals_${profile}`;
 }
 
 function getNotesKey(profile: ProfileId) {
@@ -174,6 +181,9 @@ export default function App() {
   const [habits, setHabits] = useState<HabitItem[]>(() =>
     loadJSON(getHabitsKey(activeProfile), createSeedHabits(activeProfile))
   );
+  const [goals, setGoals] = useState<HabitGoalItem[]>(() =>
+    loadJSON<HabitGoalItem[]>(getGoalsKey(activeProfile), [])
+  );
   const [notes, setNotes] = useState<NoteItem[]>(() =>
     normalizeNoteOrders(loadJSON(getNotesKey(activeProfile), createSeedNotes(activeProfile)))
   );
@@ -219,6 +229,9 @@ export default function App() {
 
   const [habitModalOpen, setHabitModalOpen] = useState(false);
   const [editingHabit, setEditingHabit] = useState<HabitItem | null>(null);
+
+  const [goalModalOpen, setGoalModalOpen] = useState(false);
+  const [editingGoal, setEditingGoal] = useState<HabitGoalItem | null>(null);
 
   const [schedulePreview, setSchedulePreview] = useState<{
     items: SmartScheduleItem[];
@@ -266,6 +279,14 @@ export default function App() {
       // ignore
     }
   }, [habits, activeProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getGoalsKey(activeProfile), JSON.stringify(goals));
+    } catch {
+      // ignore
+    }
+  }, [goals, activeProfile]);
 
   useEffect(() => {
     try {
@@ -519,6 +540,7 @@ export default function App() {
     setActiveProfile(nextProfile);
     setTasks(loadJSON(getTasksKey(nextProfile), createSeedTasks(nextProfile)));
     setHabits(loadJSON(getHabitsKey(nextProfile), createSeedHabits(nextProfile)));
+    setGoals(loadJSON<HabitGoalItem[]>(getGoalsKey(nextProfile), []));
     setNotes(normalizeNoteOrders(loadJSON(getNotesKey(nextProfile), createSeedNotes(nextProfile))));
     setSyncedDocsMeta(loadJSON<GoogleDocFileSummary[]>(getSyncedDocsKey(nextProfile), []));
     const nextSessions = loadJSON<ChatSession[]>(getChatSessionsKey(nextProfile), []);
@@ -807,10 +829,72 @@ export default function App() {
 
   const handleDeleteHabit = (id: string) => {
     setHabits((prev) => prev.filter((h) => h.id !== id));
+    setGoals((prev) =>
+      prev.map((g) =>
+        g.linkedHabitIds.includes(id)
+          ? { ...g, linkedHabitIds: g.linkedHabitIds.filter((hid) => hid !== id) }
+          : g
+      )
+    );
     if (pomodoro.target.kind === 'habit' && pomodoro.target.habitId === id) {
       pomodoro.changeTarget({ kind: 'free' });
     }
     notify('Kebiasaan Dihapus', 'Data kebiasaan dihapus dari profil ini.', 'info');
+  };
+
+  const handleSaveGoal = (payload: Omit<HabitGoalItem, 'id' | 'createdAt'>) => {
+    if (editingGoal) {
+      setGoals((prev) =>
+        prev.map((g) => (g.id === editingGoal.id ? { ...editingGoal, ...payload } : g))
+      );
+      notify('Tujuan Diperbarui', `"${payload.title}" berhasil disimpan.`, 'success');
+    } else {
+      const created: HabitGoalItem = {
+        id: generateGoalId(),
+        ...payload,
+        createdAt: new Date().toISOString(),
+      };
+      setGoals((prev) => [created, ...prev]);
+      notify('Tujuan Baru Dibuat', `"${payload.title}" siap dicapai bersama kebiasaan Anda.`, 'success');
+    }
+  };
+
+  const handleDeleteGoal = (goalId: string) => {
+    setGoals((prev) => prev.filter((g) => g.id !== goalId));
+    notify('Tujuan Dihapus', 'Tujuan dihapus dari profil ini.', 'info');
+  };
+
+  const handleToggleGoalCompleted = (goalId: string) => {
+    const targetGoal = goals.find((g) => g.id === goalId);
+    if (!targetGoal) return;
+    const nextManual = !targetGoal.manualCompleted;
+    setGoals((prev) =>
+      prev.map((g) => (g.id === goalId ? { ...g, manualCompleted: nextManual } : g))
+    );
+    if (nextManual) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+      notify('Tujuan Tercapai!', `"${targetGoal.title}" ditandai selesai.`, 'success');
+    }
+  };
+
+  const handleToggleGoalMilestone = (goalId: string, milestoneId: string) => {
+    let becameDone = false;
+    setGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== goalId || !g.milestones) return g;
+        return {
+          ...g,
+          milestones: g.milestones.map((ms) => {
+            if (ms.id !== milestoneId) return ms;
+            if (!ms.completed) becameDone = true;
+            return { ...ms, completed: !ms.completed };
+          }),
+        };
+      })
+    );
+    if (becameDone) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+    }
   };
 
   // Notes handlers
@@ -1224,6 +1308,7 @@ export default function App() {
               {activeTab === 'habits' && (
                 <HabitsView
                   habits={habits}
+                  goals={goals}
                   onToggleDate={handleToggleHabitDate}
                   onToggleSlot={handleToggleHabitSlot}
                   onStepCount={handleStepHabitCount}
@@ -1261,6 +1346,17 @@ export default function App() {
                     setHabitModalOpen(true);
                   }}
                   onDeleteHabit={handleDeleteHabit}
+                  onOpenNewGoal={() => {
+                    setEditingGoal(null);
+                    setGoalModalOpen(true);
+                  }}
+                  onEditGoal={(goal) => {
+                    setEditingGoal(goal);
+                    setGoalModalOpen(true);
+                  }}
+                  onDeleteGoal={handleDeleteGoal}
+                  onToggleGoalCompleted={handleToggleGoalCompleted}
+                  onToggleGoalMilestone={handleToggleGoalMilestone}
                   onStartPomodoroForHabit={(habit) => {
                     pomodoro.changeTarget({ kind: 'habit', habitId: habit.id });
                     setActiveTab('pomodoro');
@@ -1417,6 +1513,14 @@ export default function App() {
         editingHabit={editingHabit}
         onClose={() => setHabitModalOpen(false)}
         onSave={handleSaveHabit}
+      />
+
+      <GoalFormModal
+        isOpen={goalModalOpen}
+        editingGoal={editingGoal}
+        habits={habits}
+        onClose={() => setGoalModalOpen(false)}
+        onSave={handleSaveGoal}
       />
 
       <SmartScheduleModal
