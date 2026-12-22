@@ -7,6 +7,8 @@ import {
   ChevronDown,
   ChevronUp,
   Heading2,
+  History,
+  ImagePlus,
   Italic,
   List,
   ListOrdered,
@@ -18,7 +20,24 @@ import {
   SlidersHorizontal,
   X,
 } from 'lucide-react';
-import type { NoteItem, NoteTemplateId, TaskCategory } from '../types/planner';
+import type {
+  NoteItem,
+  NoteMediaItem,
+  NoteTemplateId,
+  ProfileId,
+  TaskCategory,
+} from '../types/planner';
+import {
+  deleteNoteDraft,
+  formatDraftTimeLabel,
+  getNoteDraft,
+  getNoteDraftKey,
+  isDraftMeaningfullyDifferentFromNote,
+  saveNoteDraft,
+  type NoteDraftRecord,
+} from '../utils/noteDraftStorage';
+import { deleteNoteMediaBlobs } from '../utils/noteMediaStorage';
+import { AddNoteMediaModal, NoteMediaGallery } from './NoteMediaSection';
 import {
   getNoteTemplate,
   NOTE_CATEGORIES,
@@ -38,21 +57,26 @@ export interface NoteSavePayload {
   templateId: NoteTemplateId;
   content: string;
   tags: string[];
+  attachments: NoteMediaItem[];
 }
 
 interface NoteEditorViewProps {
+  profile: ProfileId;
   editingNote: NoteItem | null;
   initialTemplateId?: NoteTemplateId;
   initialMode?: 'read' | 'write';
+  initialDraft?: NoteDraftRecord | null;
   totalNotesCount: number;
   onCancel: () => void;
   onSave: (payload: NoteSavePayload) => NoteItem | void;
 }
 
 export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
+  profile,
   editingNote,
   initialTemplateId = 'bab',
   initialMode = 'read',
+  initialDraft = null,
   totalNotesCount,
   onCancel,
   onSave,
@@ -69,20 +93,62 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
     templateId: editingNote ? editingNote.templateId : initialTpl.id,
     content: editingNote ? editingNote.content : initialTpl.content,
     tagsInput: editingNote ? editingNote.tags.join(', ') : '',
+    attachmentIds: editingNote ? (editingNote.attachments || []).map((a) => a.id).join(',') : '',
   });
 
   const [savedNoteRefState, setSavedNoteRefState] = useState<NoteItem | null>(editingNote);
-  const [title, setTitle] = useState(initialSnapshotRef.current.title);
-  const [category, setCategory] = useState<TaskCategory>(initialSnapshotRef.current.category);
-  const [templateId, setTemplateId] = useState<NoteTemplateId>(
-    initialSnapshotRef.current.templateId
+  const [title, setTitle] = useState(
+    initialDraft ? initialDraft.title : initialSnapshotRef.current.title
   );
-  const [content, setContent] = useState(initialSnapshotRef.current.content);
-  const [tagsInput, setTagsInput] = useState(initialSnapshotRef.current.tagsInput);
+  const [category, setCategory] = useState<TaskCategory>(
+    initialDraft ? normalizeNoteCategory(initialDraft.category) : initialSnapshotRef.current.category
+  );
+  const [templateId, setTemplateId] = useState<NoteTemplateId>(
+    initialDraft ? initialDraft.templateId : initialSnapshotRef.current.templateId
+  );
+  const [content, setContent] = useState(
+    initialDraft ? initialDraft.content : initialSnapshotRef.current.content
+  );
+  const [tagsInput, setTagsInput] = useState(
+    initialDraft ? initialDraft.tagsInput : initialSnapshotRef.current.tagsInput
+  );
+  const [attachments, setAttachments] = useState<NoteMediaItem[]>(
+    initialDraft
+      ? [...initialDraft.attachments]
+      : editingNote?.attachments
+        ? [...editingNote.attachments]
+        : []
+  );
+  const [mediaModalOpen, setMediaModalOpen] = useState(false);
+  const pendingAddedLocalIdsRef = useRef<string[]>([]);
+  const pendingRemovedLocalIdsRef = useRef<string[]>([]);
   const [isFullscreenEdit, setIsFullscreenEdit] = useState(initialMode === 'write');
-  const [hasContentEdited, setHasContentEdited] = useState(false);
+  const [hasContentEdited, setHasContentEdited] = useState(() =>
+    Boolean(
+      initialDraft &&
+        initialDraft.content.trim() !== initialSnapshotRef.current.content.trim()
+    )
+  );
   const [hasSavedInSession, setHasSavedInSession] = useState(false);
   const [error, setError] = useState('');
+
+  // Auto-save draft recovery & live status
+  const [pendingDraftOffer, setPendingDraftOffer] = useState<NoteDraftRecord | null>(() => {
+    if (initialDraft) return null;
+    const stored = getNoteDraft(profile, editingNote ? editingNote.id : null);
+    if (stored && isDraftMeaningfullyDifferentFromNote(stored, editingNote)) {
+      return stored;
+    }
+    return null;
+  });
+  const [draftRestoredNotice, setDraftRestoredNotice] = useState<string | null>(() =>
+    initialDraft ? formatDraftTimeLabel(initialDraft.savedAt) : null
+  );
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<string | null>(
+    initialDraft ? initialDraft.savedAt : null
+  );
+  const [isSavingDraft, setIsSavingDraft] = useState(false);
+  const draftFlushRef = useRef<() => void>(() => {});
 
   // Metadata panel on normal note page (expanded for new notes, collapsed for existing notes)
   const [metaExpanded, setMetaExpanded] = useState(!editingNote);
@@ -229,6 +295,9 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
     if (!isFullscreenEdit) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (mediaModalOpen) {
+          return;
+        }
         if (mathBarOpen) {
           setMathBarOpen(false);
           return;
@@ -259,14 +328,106 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
 
   const isDirty = (() => {
     const snap = initialSnapshotRef.current;
+    const currentAttachmentIds = attachments.map((a) => a.id).join(',');
     return (
       hasContentEdited ||
       title.trim() !== snap.title.trim() ||
       category !== snap.category ||
       templateId !== snap.templateId ||
-      tagsInput.trim() !== snap.tagsInput.trim()
+      tagsInput.trim() !== snap.tagsInput.trim() ||
+      currentAttachmentIds !== snap.attachmentIds
     );
   })();
+
+  // Keep synchronous flush function up to date for debounced save and tab hide/refresh
+  useEffect(() => {
+    draftFlushRef.current = () => {
+      if (!isDirty) return;
+      const latestContent =
+        isFullscreenEdit && editorRef.current
+          ? serializeRichEditorToMarkdown(editorRef.current)
+          : content;
+      const targetNoteId = activeNote ? activeNote.id : null;
+      const nowIso = new Date().toISOString();
+      const ok = saveNoteDraft(profile, {
+        draftKey: getNoteDraftKey(targetNoteId),
+        noteId: targetNoteId,
+        title,
+        category,
+        templateId,
+        content: latestContent,
+        tagsInput,
+        attachments,
+        savedAt: nowIso,
+        baseUpdatedAt: activeNote ? activeNote.updatedAt : null,
+      });
+      if (ok) {
+        setLastDraftSavedAt(nowIso);
+      }
+      setIsSavingDraft(false);
+    };
+  });
+
+  // Debounced auto-save draft to localStorage while there are unsaved changes
+  useEffect(() => {
+    if (!isDirty) {
+      setIsSavingDraft(false);
+      return;
+    }
+    if (pendingDraftOffer) {
+      setPendingDraftOffer(null);
+    }
+    setIsSavingDraft(true);
+    const timer = window.setTimeout(() => {
+      draftFlushRef.current();
+    }, 600);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [isDirty, title, category, templateId, content, tagsInput, attachments, pendingDraftOffer]);
+
+  // Flush draft immediately when user switches app, reloads, or closes tab
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        draftFlushRef.current();
+      }
+    };
+    const handleFlush = () => {
+      draftFlushRef.current();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handleFlush);
+    window.addEventListener('beforeunload', handleFlush);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handleFlush);
+      window.removeEventListener('beforeunload', handleFlush);
+    };
+  }, []);
+
+  const handleRestorePendingDraft = () => {
+    if (!pendingDraftOffer) return;
+    setTitle(pendingDraftOffer.title);
+    setCategory(normalizeNoteCategory(pendingDraftOffer.category));
+    setTemplateId(pendingDraftOffer.templateId);
+    setContent(pendingDraftOffer.content);
+    setTagsInput(pendingDraftOffer.tagsInput);
+    setAttachments([...pendingDraftOffer.attachments]);
+    setHasContentEdited(
+      pendingDraftOffer.content.trim() !== initialSnapshotRef.current.content.trim()
+    );
+    setLastDraftSavedAt(pendingDraftOffer.savedAt);
+    setDraftRestoredNotice(formatDraftTimeLabel(pendingDraftOffer.savedAt));
+    setPendingDraftOffer(null);
+    hydratedVersionRef.current = -1;
+    setEditorVersion((v) => v + 1);
+  };
+
+  const handleDismissPendingDraft = () => {
+    deleteNoteDraft(profile, activeNote ? activeNote.id : null);
+    setPendingDraftOffer(null);
+  };
 
   const syncFromEditor = (markEdited: boolean) => {
     if (!editorRef.current) return;
@@ -402,11 +563,42 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
     setIsFullscreenEdit(false);
   };
 
+  const handleAddMediaItems = (items: NoteMediaItem[], localIds: string[]) => {
+    setAttachments((prev) => [...prev, ...items]);
+    if (localIds.length > 0) {
+      pendingAddedLocalIdsRef.current.push(...localIds);
+    }
+  };
+
+  const handleRemoveMediaItem = (mediaId: string) => {
+    const target = attachments.find((a) => a.id === mediaId);
+    setAttachments((prev) => prev.filter((a) => a.id !== mediaId));
+    if (target && target.source === 'local') {
+      if (pendingAddedLocalIdsRef.current.includes(mediaId)) {
+        pendingAddedLocalIdsRef.current = pendingAddedLocalIdsRef.current.filter(
+          (id) => id !== mediaId
+        );
+        void deleteNoteMediaBlobs([mediaId]);
+      } else {
+        pendingRemovedLocalIdsRef.current.push(mediaId);
+      }
+    }
+  };
+
+  const discardPendingNewMedia = () => {
+    if (pendingAddedLocalIdsRef.current.length > 0) {
+      const toDelete = [...pendingAddedLocalIdsRef.current];
+      pendingAddedLocalIdsRef.current = [];
+      void deleteNoteMediaBlobs(toDelete);
+    }
+  };
+
   const handleRequestCancelPage = () => {
     if (isDirty) {
       setConfirmDiscardOpen(true);
       return;
     }
+    discardPendingNewMedia();
     onCancel();
   };
 
@@ -435,12 +627,27 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
       templateId,
       content: latestContent,
       tags: parsedTags,
+      attachments,
     };
 
+    const prevNoteId = activeNote ? activeNote.id : null;
     const result = onSave(payload);
     if (result) {
       setSavedNoteRefState(result);
     }
+
+    // Clear auto-saved draft(s) once explicitly saved
+    deleteNoteDraft(profile, prevNoteId);
+    if (result && result.id !== prevNoteId) {
+      deleteNoteDraft(profile, result.id);
+    }
+
+    if (pendingRemovedLocalIdsRef.current.length > 0) {
+      const toRemove = [...pendingRemovedLocalIdsRef.current];
+      pendingRemovedLocalIdsRef.current = [];
+      void deleteNoteMediaBlobs(toRemove);
+    }
+    pendingAddedLocalIdsRef.current = [];
 
     initialSnapshotRef.current = {
       title: cleanTitle,
@@ -448,11 +655,16 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
       templateId,
       content: latestContent,
       tagsInput: parsedTags.join(', '),
+      attachmentIds: attachments.map((a) => a.id).join(','),
     };
     setContent(latestContent);
     setTagsInput(parsedTags.join(', '));
     setHasContentEdited(false);
     setHasSavedInSession(true);
+    setPendingDraftOffer(null);
+    setDraftRestoredNotice(null);
+    setLastDraftSavedAt(null);
+    setIsSavingDraft(false);
     setMathBarOpen(false);
     setFsMetaOpen(false);
     setError('');
@@ -460,8 +672,14 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
     setIsFullscreenEdit(false);
   };
 
+  const draftStatusSuffix = isSavingDraft
+    ? ' · Menyimpan draf…'
+    : lastDraftSavedAt
+      ? ` · Draf ${formatDraftTimeLabel(lastDraftSavedAt)}`
+      : '';
+
   const statusText = isDirty
-    ? 'Belum disimpan'
+    ? `Belum disimpan${draftStatusSuffix}`
     : activeNote || hasSavedInSession
       ? 'Tersimpan'
       : 'Draf baru';
@@ -535,6 +753,33 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
           <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain bg-white dark:bg-[#18191A]">
             <div className="max-w-3xl mx-auto px-4 sm:px-8 pt-4 pb-8 flex flex-col min-h-full">
               {/* Editable Title right inside fullscreen canvas */}
+              {pendingDraftOffer && (
+                <div className="mb-3 rounded-xl border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/30 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-100">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <History className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <span className="leading-relaxed">
+                      Draf otomatis ditemukan ({formatDraftTimeLabel(pendingDraftOffer.savedAt)}).
+                      Pulihkan perubahan yang belum disimpan?
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleDismissPendingDraft}
+                      className="px-2.5 py-1.5 rounded-lg border border-amber-400/60 dark:border-amber-600/60 font-medium hover:bg-amber-100/70 dark:hover:bg-amber-900/40 cursor-pointer"
+                    >
+                      Abaikan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRestorePendingDraft}
+                      className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+                    >
+                      Pulihkan Draf
+                    </button>
+                  </div>
+                </div>
+              )}
               <input
                 ref={fsTitleInputRef}
                 type="text"
@@ -659,8 +904,19 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                   document.execCommand('insertText', false, text);
                   syncFromEditor(true);
                 }}
-                className="note-rich-editor flex-1 min-h-[260px] pt-4 pb-16 text-[15px] sm:text-base text-[#1F2329] dark:text-[#F3F4F6] bg-transparent"
+                className="note-rich-editor flex-1 min-h-[260px] pt-4 pb-8 text-[15px] sm:text-base text-[#1F2329] dark:text-[#F3F4F6] bg-transparent"
               />
+
+              {attachments.length > 0 && (
+                <div className="pt-4 pb-10 border-t border-[#F0F1F4] dark:border-[#26282C]">
+                  <NoteMediaGallery
+                    attachments={attachments}
+                    compact
+                    onRemove={handleRemoveMediaItem}
+                    onOpenAddModal={() => setMediaModalOpen(true)}
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -780,6 +1036,17 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                 <Sigma className="w-3.5 h-3.5 shrink-0" />
                 <span>Rumus</span>
               </button>
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setMediaModalOpen(true)}
+                title="Tambah Gambar atau Video"
+                aria-label="Tambah Gambar atau Video"
+                className={toolbarBtnClass(mediaModalOpen || attachments.length > 0)}
+              >
+                <ImagePlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Media{attachments.length > 0 ? ` (${attachments.length})` : ''}</span>
+              </button>
             </div>
           </div>
         </div>,
@@ -810,9 +1077,9 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                 Bab {currentChapterNumber}
               </span>
               <span className="hidden sm:inline text-[#D1D5DB] dark:text-[#4B5563]">·</span>
-              <span className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${statusToneClass}`}>
+              <span className={`inline-flex items-center gap-1 font-medium min-w-0 ${statusToneClass}`}>
                 <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusDotClass}`} />
-                <span>{statusText}</span>
+                <span className="truncate">{statusText}</span>
               </span>
             </p>
           </div>
@@ -843,6 +1110,55 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Draft Recovery Banner */}
+      {pendingDraftOffer && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/30 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-100">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <History className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-semibold">Draf otomatis ditemukan</p>
+              <p className="text-amber-800/90 dark:text-amber-200/90 leading-relaxed">
+                Ada perubahan yang belum sempat disimpan ({formatDraftTimeLabel(pendingDraftOffer.savedAt)}).
+                Ingin memulihkannya?
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDismissPendingDraft}
+              className="px-3 py-1.5 rounded-xl border border-amber-400/60 dark:border-amber-600/60 font-medium hover:bg-amber-100/70 dark:hover:bg-amber-900/40 cursor-pointer"
+            >
+              Abaikan
+            </button>
+            <button
+              type="button"
+              onClick={handleRestorePendingDraft}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+            >
+              Pulihkan Draf
+            </button>
+          </div>
+        </div>
+      )}
+
+      {draftRestoredNotice && !pendingDraftOffer && isDirty && (
+        <div className="rounded-xl border border-emerald-300/70 dark:border-emerald-700/50 bg-emerald-50 dark:bg-emerald-950/25 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-emerald-900 dark:text-emerald-100">
+          <span>
+            Draf otomatis ({draftRestoredNotice}) telah dipulihkan. Tekan <strong>Simpan</strong>{' '}
+            untuk menyimpan permanen ke daftar catatan.
+          </span>
+          <button
+            type="button"
+            onClick={() => setDraftRestoredNotice(null)}
+            aria-label="Tutup pemberitahuan draf"
+            className="p-1 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Collapsible Metadata & Settings Card */}
       <form onSubmit={handleSave} className="space-y-4">
@@ -1050,14 +1366,25 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => openFullscreenEditor(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DE4C3A]/35 bg-[#DE4C3A]/8 text-[#DE4C3A] text-xs font-semibold hover:bg-[#DE4C3A]/15 transition-colors cursor-pointer shrink-0"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>Edit Layar Penuh</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMediaModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#24262B] text-[#374151] dark:text-[#D1D5DB] text-xs font-semibold hover:border-[#DE4C3A]/50 hover:text-[#DE4C3A] transition-colors cursor-pointer shrink-0"
+              >
+                <ImagePlus className="w-3.5 h-3.5 text-[#DE4C3A]" />
+                <span>Media{attachments.length > 0 ? ` (${attachments.length})` : ''}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openFullscreenEditor(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DE4C3A]/35 bg-[#DE4C3A]/8 text-[#DE4C3A] text-xs font-semibold hover:bg-[#DE4C3A]/15 transition-colors cursor-pointer shrink-0"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Edit Layar Penuh</span>
+                <span className="sm:hidden">Layar Penuh</span>
+              </button>
+            </div>
           </div>
 
           <div className="min-h-[48vh] px-4 py-5 pb-10 sm:px-6 sm:py-6 bg-[#FAFAFB] dark:bg-[#18191A]">
@@ -1089,6 +1416,13 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
             {content.trim() ? (
               <div className="space-y-6">
                 <AssistantMarkdown content={content} />
+                <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#2E3035]">
+                  <NoteMediaGallery
+                    attachments={attachments}
+                    onRemove={handleRemoveMediaItem}
+                    onOpenAddModal={() => setMediaModalOpen(true)}
+                  />
+                </div>
                 <div className="pt-3 border-t border-[#E5E7EB] dark:border-[#2E3035]">
                   <button
                     type="button"
@@ -1101,18 +1435,39 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="py-10 text-center space-y-3">
-                <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF]">
-                  Catatan ini masih kosong.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => openFullscreenEditor(true)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-xs sm:text-sm font-semibold hover:bg-[#C93F2E] transition-colors cursor-pointer"
-                >
-                  <Pencil className="w-4 h-4" />
-                  <span>Edit & Mulai Menulis</span>
-                </button>
+              <div className="space-y-6">
+                <div className="py-10 text-center space-y-3">
+                  <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF]">
+                    Catatan ini masih kosong.
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => openFullscreenEditor(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-xs sm:text-sm font-semibold hover:bg-[#C93F2E] transition-colors cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4" />
+                      <span>Edit &amp; Mulai Menulis</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMediaModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs sm:text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:border-[#DE4C3A]/50 transition-colors cursor-pointer"
+                    >
+                      <ImagePlus className="w-4 h-4 text-[#DE4C3A]" />
+                      <span>Tambah Gambar / Video</span>
+                    </button>
+                  </div>
+                </div>
+                {attachments.length > 0 && (
+                  <div className="pt-4 border-t border-[#E5E7EB] dark:border-[#2E3035]">
+                    <NoteMediaGallery
+                      attachments={attachments}
+                      onRemove={handleRemoveMediaItem}
+                      onOpenAddModal={() => setMediaModalOpen(true)}
+                    />
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1154,6 +1509,13 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
       {/* Fullscreen Edit Portal */}
       {fullscreenOverlay}
 
+      {/* Add Image / Video Modal */}
+      <AddNoteMediaModal
+        isOpen={mediaModalOpen}
+        onClose={() => setMediaModalOpen(false)}
+        onAddMediaItems={handleAddMediaItems}
+      />
+
       {/* Unsaved Changes Confirmation Dialog */}
       {confirmDiscardOpen &&
         createPortal(
@@ -1188,6 +1550,8 @@ export const NoteEditorView: React.FC<NoteEditorViewProps> = ({
                   type="button"
                   onClick={() => {
                     setConfirmDiscardOpen(false);
+                    deleteNoteDraft(profile, activeNote ? activeNote.id : null);
+                    discardPendingNewMedia();
                     onCancel();
                   }}
                   className="px-3.5 py-2 rounded-xl bg-[#DE4C3A] text-white text-xs font-semibold hover:bg-[#C93F2E] cursor-pointer"

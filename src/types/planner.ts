@@ -35,6 +35,19 @@ export interface TaskItem {
   createdAt: string;
 }
 
+export interface TaskFocusBlock {
+  id: string;
+  title: string;
+  date: string; // YYYY-MM-DD
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  linkedTaskIds: string[];
+  notes?: string;
+  reminderMinutesBefore?: number; // 0 = tepat mulai, >0 = menit sebelum, -1 = nonaktif
+  completed: boolean;
+  createdAt: string;
+}
+
 export interface SmartScheduleItem {
   taskId: string;
   title: string;
@@ -180,6 +193,21 @@ export type NoteTemplateId = 'bab' | 'pelajaran' | 'referensi' | 'kosong';
 
 export type NoteSortMode = 'manual' | 'updated_desc' | 'title_asc' | 'category';
 
+export type NoteMediaKind = 'image' | 'video';
+
+export type NoteMediaSource = 'local' | 'url' | 'youtube';
+
+export interface NoteMediaItem {
+  id: string;
+  kind: NoteMediaKind;
+  source: NoteMediaSource;
+  name: string;
+  mimeType?: string;
+  size?: number;
+  url?: string;
+  createdAt: string; // ISO string
+}
+
 export interface NoteItem {
   id: string;
   title: string;
@@ -187,6 +215,7 @@ export interface NoteItem {
   templateId: NoteTemplateId;
   content: string;
   tags: string[];
+  attachments?: NoteMediaItem[];
   order: number;
   createdAt: string; // ISO string
   updatedAt: string; // ISO string

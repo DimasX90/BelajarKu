@@ -24,11 +24,13 @@ import type {
   HabitItem,
   InAppBanner,
   NoteItem,
+  NoteMediaItem,
   NoteTemplateId,
   Priority,
   ProfileId,
   SmartScheduleItem,
   TaskCategory,
+  TaskFocusBlock,
   TaskItem,
 } from './types/planner';
 import { createSeedHabits, createSeedTasks, DEFAULT_AI_SETTINGS } from './data/seedData';
@@ -50,6 +52,16 @@ import {
 } from './utils/plannerLogic';
 import { TasksView } from './components/TasksView';
 import { TaskFormModal } from './components/TaskFormModal';
+import {
+  FocusBlockFormModal,
+  type FocusBlockSavePayload,
+  type InlineNewTaskPayload,
+} from './components/FocusBlockFormModal';
+import {
+  calculateBlockDurationMinutes,
+  getBlockBoundsMs,
+  getFocusBlocksKey,
+} from './utils/focusBlocksLogic';
 import { SmartScheduleModal } from './components/SmartScheduleModal';
 import { HabitsView } from './components/HabitsView';
 import { HabitFormModal } from './components/HabitFormModal';
@@ -70,6 +82,8 @@ import {
   normalizeNoteOrders,
   reorderNoteByIds,
 } from './utils/notesLogic';
+import { deleteNoteDraft } from './utils/noteDraftStorage';
+import { deleteNoteMediaBlobs } from './utils/noteMediaStorage';
 
 const THEME_KEY = 'belajarku_theme';
 const SETTINGS_KEY = 'belajarku_ai_settings';
@@ -178,6 +192,9 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskItem[]>(() =>
     loadJSON(getTasksKey(activeProfile), createSeedTasks(activeProfile))
   );
+  const [focusBlocks, setFocusBlocks] = useState<TaskFocusBlock[]>(() =>
+    loadJSON<TaskFocusBlock[]>(getFocusBlocksKey(activeProfile), [])
+  );
   const [habits, setHabits] = useState<HabitItem[]>(() =>
     loadJSON(getHabitsKey(activeProfile), createSeedHabits(activeProfile))
   );
@@ -227,6 +244,10 @@ export default function App() {
   const [taskModalOpen, setTaskModalOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
 
+  const [focusBlockModalOpen, setFocusBlockModalOpen] = useState(false);
+  const [editingFocusBlock, setEditingFocusBlock] = useState<TaskFocusBlock | null>(null);
+  const [focusBlockInlineTaskDefault, setFocusBlockInlineTaskDefault] = useState(false);
+
   const [habitModalOpen, setHabitModalOpen] = useState(false);
   const [editingHabit, setEditingHabit] = useState<HabitItem | null>(null);
 
@@ -271,6 +292,14 @@ export default function App() {
       // ignore
     }
   }, [tasks, activeProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getFocusBlocksKey(activeProfile), JSON.stringify(focusBlocks));
+    } catch {
+      // ignore
+    }
+  }, [focusBlocks, activeProfile]);
 
   useEffect(() => {
     try {
@@ -413,6 +442,82 @@ export default function App() {
     };
   }, [tasks, activeProfile]);
 
+  // Scheduled focus block reminder checker (fires at block start time or configured minutes before)
+  useEffect(() => {
+    const NOTIFIED_BLOCK_KEY = `belajarku_notified_focus_blocks_${activeProfile}`;
+
+    const checkFocusBlockReminders = () => {
+      const now = Date.now();
+      let notifiedMap: Record<string, number> = {};
+      try {
+        notifiedMap = JSON.parse(localStorage.getItem(NOTIFIED_BLOCK_KEY) || '{}') as Record<string, number>;
+      } catch {
+        notifiedMap = {};
+      }
+
+      let changed = false;
+      for (const block of focusBlocks) {
+        if (block.completed) continue;
+        const offsetMinutes = block.reminderMinutesBefore ?? 0;
+        if (offsetMinutes < 0) continue;
+
+        const bounds = getBlockBoundsMs(block);
+        if (!bounds) continue;
+
+        const triggerMs = bounds.startMs - offsetMinutes * 60_000;
+        const dedupeKey = `${block.id}|${block.date}|${block.startTime}|${offsetMinutes}`;
+
+        if (now >= triggerMs && now - triggerMs <= 90_000 && !notifiedMap[dedupeKey]) {
+          notifiedMap[dedupeKey] = now;
+          changed = true;
+
+          const dur = calculateBlockDurationMinutes(block.startTime, block.endTime);
+          const timingText =
+            offsetMinutes === 0
+              ? `Blok fokus dimulai sekarang (${block.startTime}–${block.endTime}).`
+              : `Blok fokus dimulai ${offsetMinutes} menit lagi (${block.startTime}–${block.endTime}).`;
+
+          setBanner({
+            id: `${Date.now()}-${block.id}`,
+            title: `Waktunya Fokus: ${block.title}`,
+            message: `${timingText}${dur > 0 ? ` · ${dur} menit` : ''}`,
+            variant: 'info',
+          });
+          playPomodoroChime(false);
+          triggerHapticPulse(false);
+
+          void sendSystemNotification({
+            title: `BelajarKu: ${block.title}`,
+            body: timingText,
+            tag: `belajarku-focus-block-${block.id}`,
+          });
+        }
+      }
+
+      if (changed) {
+        try {
+          const entries = Object.entries(notifiedMap).slice(-100);
+          localStorage.setItem(NOTIFIED_BLOCK_KEY, JSON.stringify(Object.fromEntries(entries)));
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    checkFocusBlockReminders();
+    const timerId = window.setInterval(checkFocusBlockReminders, 10_000);
+    const onWake = () => {
+      if (document.visibilityState === 'visible') checkFocusBlockReminders();
+    };
+    document.addEventListener('visibilitychange', onWake);
+    window.addEventListener('focus', onWake);
+    return () => {
+      window.clearInterval(timerId);
+      document.removeEventListener('visibilitychange', onWake);
+      window.removeEventListener('focus', onWake);
+    };
+  }, [focusBlocks, activeProfile]);
+
   // Scheduled habit & worship slot reminder checker (fires at exact slot/day time)
   useEffect(() => {
     const NOTIFIED_HABIT_KEY = `belajarku_notified_habits_${activeProfile}`;
@@ -539,6 +644,7 @@ export default function App() {
   const switchProfileNow = (nextProfile: ProfileId) => {
     setActiveProfile(nextProfile);
     setTasks(loadJSON(getTasksKey(nextProfile), createSeedTasks(nextProfile)));
+    setFocusBlocks(loadJSON<TaskFocusBlock[]>(getFocusBlocksKey(nextProfile), []));
     setHabits(loadJSON(getHabitsKey(nextProfile), createSeedHabits(nextProfile)));
     setGoals(loadJSON<HabitGoalItem[]>(getGoalsKey(nextProfile), []));
     setNotes(normalizeNoteOrders(loadJSON(getNotesKey(nextProfile), createSeedNotes(nextProfile))));
@@ -673,6 +779,71 @@ export default function App() {
       setTasks((prev) => [created, ...prev]);
       notify('Tugas Baru', `"${payload.title}" masuk ke daftar belajar.`, 'success');
     }
+  };
+
+  const handleCreateInlineTaskForBlock = (payload: InlineNewTaskPayload): TaskItem => {
+    const created: TaskItem = {
+      id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      ...payload,
+      completed: false,
+      createdAt: new Date().toISOString(),
+    };
+    setTasks((prev) => [created, ...prev]);
+    notify('Tugas Baru Ditambahkan', `"${payload.title}" juga masuk ke Daftar Tugas.`, 'success');
+    return created;
+  };
+
+  const handleSaveFocusBlock = (payload: FocusBlockSavePayload) => {
+    if (editingFocusBlock) {
+      setFocusBlocks((prev) =>
+        prev.map((b) => (b.id === editingFocusBlock.id ? { ...b, ...payload } : b))
+      );
+      notify('Blok Fokus Diperbarui', `"${payload.title}" berhasil disimpan.`, 'success');
+    } else {
+      const created: TaskFocusBlock = {
+        id: `fb-${Date.now()}`,
+        ...payload,
+        completed: false,
+        createdAt: new Date().toISOString(),
+      };
+      setFocusBlocks((prev) => [created, ...prev]);
+      notify(
+        'Blok Fokus Dijadwalkan',
+        `"${payload.title}" (${payload.startTime}–${payload.endTime}) siap dijalankan.`,
+        'success'
+      );
+    }
+  };
+
+  const handleDeleteFocusBlock = (blockId: string) => {
+    setFocusBlocks((prev) => prev.filter((b) => b.id !== blockId));
+    notify('Blok Fokus Dihapus', 'Jadwal blok fokus telah dihapus.', 'info');
+  };
+
+  const handleToggleFocusBlockComplete = (blockId: string) => {
+    const target = focusBlocks.find((b) => b.id === blockId);
+    if (target && !target.completed) {
+      playChecklistCompleteChime(checklistSoundEnabled);
+    }
+    setFocusBlocks((prev) =>
+      prev.map((b) => (b.id === blockId ? { ...b, completed: !b.completed } : b))
+    );
+  };
+
+  const handleStartPomodoroForBlock = (block: TaskFocusBlock, specificTask?: TaskItem) => {
+    if (specificTask) {
+      pomodoro.changeTarget({ kind: 'task', taskId: specificTask.id });
+    } else {
+      const firstActiveLinked = block.linkedTaskIds
+        .map((id) => tasks.find((t) => t.id === id && !t.completed))
+        .find((t): t is TaskItem => Boolean(t));
+      if (firstActiveLinked) {
+        pomodoro.changeTarget({ kind: 'task', taskId: firstActiveLinked.id });
+      } else {
+        pomodoro.changeTarget({ kind: 'free' });
+      }
+    }
+    setActiveTab('pomodoro');
   };
 
   const handleToggleTaskComplete = (taskId: string) => {
@@ -904,6 +1075,7 @@ export default function App() {
     templateId: NoteTemplateId;
     content: string;
     tags: string[];
+    attachments?: NoteMediaItem[];
   }): NoteItem => {
     const now = new Date().toISOString();
     const created: NoteItem = {
@@ -929,6 +1101,7 @@ export default function App() {
       templateId: NoteTemplateId;
       content: string;
       tags: string[];
+      attachments?: NoteMediaItem[];
     }
   ): NoteItem => {
     const now = new Date().toISOString();
@@ -950,6 +1123,16 @@ export default function App() {
   };
 
   const handleDeleteNote = (noteId: string) => {
+    const target = notes.find((n) => n.id === noteId);
+    if (target?.attachments && target.attachments.length > 0) {
+      const localIds = target.attachments
+        .filter((a) => a.source === 'local')
+        .map((a) => a.id);
+      if (localIds.length > 0) {
+        void deleteNoteMediaBlobs(localIds);
+      }
+    }
+    deleteNoteDraft(activeProfile, noteId);
     setNotes((prev) => normalizeNoteOrders(prev.filter((n) => n.id !== noteId)));
     notify('Catatan Dihapus', 'Catatan telah dihapus dari BelajarKu.', 'info');
   };
@@ -1278,6 +1461,7 @@ export default function App() {
               {activeTab === 'tasks' && (
                 <TasksView
                   tasks={tasks}
+                  focusBlocks={focusBlocks}
                   onQuickAddAI={handleQuickAddAI}
                   onOpenNewTask={() => {
                     setEditingTask(null);
@@ -1289,6 +1473,13 @@ export default function App() {
                   }}
                   onDeleteTask={(id) => {
                     setTasks((prev) => prev.filter((t) => t.id !== id));
+                    setFocusBlocks((prev) =>
+                      prev.map((b) =>
+                        b.linkedTaskIds.includes(id)
+                          ? { ...b, linkedTaskIds: b.linkedTaskIds.filter((tid) => tid !== id) }
+                          : b
+                      )
+                    );
                     if (pomodoro.target.kind === 'task' && pomodoro.target.taskId === id) {
                       pomodoro.changeTarget({ kind: 'free' });
                     }
@@ -1299,6 +1490,19 @@ export default function App() {
                     pomodoro.changeTarget({ kind: 'task', taskId: task.id });
                     setActiveTab('pomodoro');
                   }}
+                  onOpenNewFocusBlock={() => {
+                    setEditingFocusBlock(null);
+                    setFocusBlockInlineTaskDefault(false);
+                    setFocusBlockModalOpen(true);
+                  }}
+                  onEditFocusBlock={(block, openInlineTask) => {
+                    setEditingFocusBlock(block);
+                    setFocusBlockInlineTaskDefault(Boolean(openInlineTask));
+                    setFocusBlockModalOpen(true);
+                  }}
+                  onDeleteFocusBlock={handleDeleteFocusBlock}
+                  onToggleFocusBlockComplete={handleToggleFocusBlockComplete}
+                  onStartPomodoroForBlock={handleStartPomodoroForBlock}
                   onRequestSmartSchedule={handleRequestSmartSchedule}
                   isScheduling={isScheduling}
                   isParsingQuickAdd={isParsingQuickAdd}
@@ -1367,6 +1571,7 @@ export default function App() {
 
               {activeTab === 'notes' && (
                 <NotesView
+                  profile={activeProfile}
                   notes={notes}
                   localSyncedDocs={syncedDocsMeta}
                   onCreateNote={handleCreateNote}
@@ -1506,6 +1711,20 @@ export default function App() {
         editingTask={editingTask}
         onClose={() => setTaskModalOpen(false)}
         onSave={handleSaveTask}
+      />
+
+      <FocusBlockFormModal
+        isOpen={focusBlockModalOpen}
+        editingBlock={editingFocusBlock}
+        existingBlocks={focusBlocks}
+        tasks={tasks}
+        openInlineTaskByDefault={focusBlockInlineTaskDefault}
+        onClose={() => {
+          setFocusBlockModalOpen(false);
+          setFocusBlockInlineTaskDefault(false);
+        }}
+        onSaveBlock={handleSaveFocusBlock}
+        onCreateInlineTask={handleCreateInlineTaskForBlock}
       />
 
       <HabitFormModal

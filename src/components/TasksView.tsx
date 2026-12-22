@@ -2,10 +2,12 @@ import React, { useMemo, useState } from 'react';
 import {
   CalendarPlus,
   Check,
+  Clock,
   Download,
   Edit3,
   ExternalLink,
   Flame,
+  ListTodo,
   Play,
   Plus,
   Search,
@@ -13,7 +15,15 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
-import type { Priority, TaskCategory, TaskFilterView, TaskItem } from '../types/planner';
+import type {
+  Priority,
+  TaskCategory,
+  TaskFilterView,
+  TaskFocusBlock,
+  TaskItem,
+} from '../types/planner';
+import { getTaskActiveFocusBlockLabel } from '../utils/focusBlocksLogic';
+import { FocusBlocksView } from './FocusBlocksView';
 import {
   buildGoogleCalendarUrl,
   formatIndonesianDateTime,
@@ -25,12 +35,18 @@ import {
 
 interface TasksViewProps {
   tasks: TaskItem[];
+  focusBlocks: TaskFocusBlock[];
   onQuickAddAI: (text: string) => Promise<void>;
   onOpenNewTask: () => void;
   onEditTask: (task: TaskItem) => void;
   onDeleteTask: (taskId: string) => void;
   onToggleComplete: (taskId: string) => void;
   onStartPomodoroForTask: (task: TaskItem) => void;
+  onOpenNewFocusBlock: () => void;
+  onEditFocusBlock: (block: TaskFocusBlock, openInlineTask?: boolean) => void;
+  onDeleteFocusBlock: (blockId: string) => void;
+  onToggleFocusBlockComplete: (blockId: string) => void;
+  onStartPomodoroForBlock: (block: TaskFocusBlock, specificTask?: TaskItem) => void;
   onRequestSmartSchedule: () => Promise<void>;
   isScheduling: boolean;
   isParsingQuickAdd: boolean;
@@ -53,16 +69,23 @@ const PRIORITY_RING_COLORS: Record<Priority, string> = {
 
 export const TasksView: React.FC<TasksViewProps> = ({
   tasks,
+  focusBlocks,
   onQuickAddAI,
   onOpenNewTask,
   onEditTask,
   onDeleteTask,
   onToggleComplete,
   onStartPomodoroForTask,
+  onOpenNewFocusBlock,
+  onEditFocusBlock,
+  onDeleteFocusBlock,
+  onToggleFocusBlockComplete,
+  onStartPomodoroForBlock,
   onRequestSmartSchedule,
   isScheduling,
   isParsingQuickAdd,
 }) => {
+  const [activeSubTab, setActiveSubTab] = useState<'tasks' | 'focusBlocks'>('tasks');
   const [filterView, setFilterView] = useState<TaskFilterView>('today');
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
@@ -134,44 +157,118 @@ export const TasksView: React.FC<TasksViewProps> = ({
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-[#1F2329] dark:text-[#F3F4F6]">
-            Daftar Tugas &amp; Rencana Belajar
+            {activeSubTab === 'focusBlocks'
+              ? 'Blok Fokus Tugas'
+              : 'Daftar Tugas & Rencana Belajar'}
           </h1>
           <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 tabular-nums">
-            {activeCount} tugas aktif · {completedCount} selesai
+            {activeSubTab === 'focusBlocks'
+              ? `${focusBlocks.filter((b) => !b.completed).length} blok aktif · Fokus tugas pada jam tertentu`
+              : `${activeCount} tugas aktif · ${completedCount} selesai`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onRequestSmartSchedule}
-            disabled={isScheduling || activeCount === 0}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-sm font-medium hover:bg-[#C93F2E] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
-          >
-            <Wand2 className="w-4 h-4 shrink-0" />
-            <span>{isScheduling ? 'Menyusun...' : 'Susun Jadwal Otomatis'}</span>
-          </button>
+          {activeSubTab === 'focusBlocks' ? (
+            <button
+              type="button"
+              onClick={onOpenNewFocusBlock}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-sm font-medium hover:bg-[#C93F2E] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span>Blok Fokus Baru</span>
+            </button>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={onRequestSmartSchedule}
+                disabled={isScheduling || activeCount === 0}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-sm font-medium hover:bg-[#C93F2E] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              >
+                <Wand2 className="w-4 h-4 shrink-0" />
+                <span>{isScheduling ? 'Menyusun...' : 'Susun Jadwal Otomatis'}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => handleDownloadICS(tasks, 'jadwal-belajar-belajarku.ics')}
-            disabled={tasks.length === 0}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
-          >
-            <Download className="w-4 h-4 text-[#DE4C3A] shrink-0" />
-            <span>Ekspor .ICS</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadICS(tasks, 'jadwal-belajar-belajarku.ics')}
+                disabled={tasks.length === 0}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              >
+                <Download className="w-4 h-4 text-[#DE4C3A] shrink-0" />
+                <span>Ekspor .ICS</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={onOpenNewTask}
-            className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
-          >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Tugas Manual</span>
-          </button>
+              <button
+                type="button"
+                onClick={onOpenNewTask}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] transition-colors whitespace-nowrap shrink-0 cursor-pointer min-h-[44px]"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>Tugas Manual</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
+
+      {/* Dedicated Sub-Menu Switcher: Daftar Tugas vs Blok Fokus */}
+      <div
+        role="tablist"
+        aria-label="Sub-menu tugas dan blok fokus"
+        className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B] w-full sm:w-auto"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'tasks'}
+          onClick={() => setActiveSubTab('tasks')}
+          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+            activeSubTab === 'tasks'
+              ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+              : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+          }`}
+        >
+          <ListTodo className={`w-4 h-4 shrink-0 ${activeSubTab === 'tasks' ? 'text-[#DE4C3A]' : ''}`} />
+          <span>Daftar Tugas</span>
+          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+            ({activeCount})
+          </span>
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'focusBlocks'}
+          onClick={() => setActiveSubTab('focusBlocks')}
+          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+            activeSubTab === 'focusBlocks'
+              ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+              : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+          }`}
+        >
+          <Clock className={`w-4 h-4 shrink-0 ${activeSubTab === 'focusBlocks' ? 'text-[#DE4C3A]' : ''}`} />
+          <span>Blok Fokus</span>
+          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+            ({focusBlocks.filter((b) => !b.completed).length})
+          </span>
+        </button>
+      </div>
+
+      {activeSubTab === 'focusBlocks' ? (
+        <FocusBlocksView
+          focusBlocks={focusBlocks}
+          tasks={tasks}
+          onOpenNewBlock={onOpenNewFocusBlock}
+          onEditBlock={onEditFocusBlock}
+          onDeleteBlock={onDeleteFocusBlock}
+          onToggleBlockComplete={onToggleFocusBlockComplete}
+          onToggleTaskComplete={onToggleComplete}
+          onStartPomodoroForBlock={onStartPomodoroForBlock}
+        />
+      ) : (
+        <>
 
       {/* Quick Add AI Bar */}
       <form
@@ -435,6 +532,19 @@ export const TasksView: React.FC<TasksViewProps> = ({
                                 : `Notif ${task.reminderMinutesBefore} mnt sblm`}
                             </span>
                           )}
+                          {(() => {
+                            const blockLabel = !task.completed
+                              ? getTaskActiveFocusBlockLabel(task.id, focusBlocks)
+                              : null;
+                            return blockLabel ? (
+                              <span className="inline-flex items-center ml-3 font-medium text-[#DE4C3A]">
+                                <span aria-hidden="true" className="w-3 text-center -ml-3 select-none text-[#6B7280] dark:text-[#9CA3AF]">
+                                  ·
+                                </span>
+                                {blockLabel}
+                              </span>
+                            ) : null;
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -511,6 +621,8 @@ export const TasksView: React.FC<TasksViewProps> = ({
           })
         )}
       </div>
+        </>
+      )}
     </div>
   );
 };

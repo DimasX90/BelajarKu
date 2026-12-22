@@ -8,6 +8,8 @@ import {
   ExternalLink,
   FileText,
   GripVertical,
+  History,
+  Image as ImageIcon,
   Loader2,
   LogOut,
   Pencil,
@@ -19,10 +21,21 @@ import {
 import type {
   GoogleDocFileSummary,
   NoteItem,
+  NoteMediaItem,
   NoteSortMode,
   NoteTemplateId,
+  ProfileId,
   TaskCategory,
 } from '../types/planner';
+import {
+  deleteNoteDraft,
+  formatDraftTimeLabel,
+  isDraftMeaningfullyDifferentFromNote,
+  loadAllNoteDrafts,
+  NEW_NOTE_DRAFT_KEY,
+  type NoteDraftRecord,
+} from '../utils/noteDraftStorage';
+import { summarizeNoteMedia } from '../utils/noteMediaStorage';
 import {
   formatIndonesianShortDate,
   getNoteTemplate,
@@ -62,6 +75,7 @@ const SORT_LABELS: Record<NoteSortMode, string> = {
 };
 
 interface NotesViewProps {
+  profile: ProfileId;
   notes: NoteItem[];
   localSyncedDocs: GoogleDocFileSummary[];
   onCreateNote: (payload: {
@@ -70,6 +84,7 @@ interface NotesViewProps {
     templateId: NoteTemplateId;
     content: string;
     tags: string[];
+    attachments?: NoteMediaItem[];
   }) => NoteItem | void;
   onUpdateNote: (
     noteId: string,
@@ -79,6 +94,7 @@ interface NotesViewProps {
       templateId: NoteTemplateId;
       content: string;
       tags: string[];
+      attachments?: NoteMediaItem[];
     }
   ) => NoteItem | void;
   onDeleteNote: (noteId: string) => void;
@@ -89,6 +105,7 @@ interface NotesViewProps {
 }
 
 export const NotesView: React.FC<NotesViewProps> = ({
+  profile,
   notes,
   localSyncedDocs,
   onCreateNote,
@@ -111,7 +128,11 @@ export const NotesView: React.FC<NotesViewProps> = ({
   const [editingNote, setEditingNote] = useState<NoteItem | null>(null);
   const [editorTemplateId, setEditorTemplateId] = useState<NoteTemplateId>('bab');
   const [editorInitialMode, setEditorInitialMode] = useState<'read' | 'write'>('read');
+  const [editorInitialDraft, setEditorInitialDraft] = useState<NoteDraftRecord | null>(null);
   const [editorSessionKey, setEditorSessionKey] = useState(0);
+  const [draftsMap, setDraftsMap] = useState<Record<string, NoteDraftRecord>>(() =>
+    loadAllNoteDrafts(profile)
+  );
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<NoteItem | null>(null);
@@ -290,17 +311,47 @@ export const NotesView: React.FC<NotesViewProps> = ({
     setSyncModalOpen(true);
   };
 
+  const refreshDrafts = useCallback(() => {
+    setDraftsMap(loadAllNoteDrafts(profile));
+  }, [profile]);
+
+  useEffect(() => {
+    refreshDrafts();
+  }, [refreshDrafts, editorOpen, notes.length]);
+
+  const unfinishedNewDraft = useMemo(() => {
+    const raw = draftsMap[NEW_NOTE_DRAFT_KEY];
+    if (!raw) return null;
+    return isDraftMeaningfullyDifferentFromNote(raw, null) ? raw : null;
+  }, [draftsMap]);
+
   const handleOpenNewNote = (tplId: NoteTemplateId = 'bab') => {
     setEditingNote(null);
     setEditorTemplateId(tplId);
     setEditorInitialMode('read');
+    setEditorInitialDraft(null);
     setEditorSessionKey((k) => k + 1);
     setEditorOpen(true);
+  };
+
+  const handleResumeNewDraft = (draft: NoteDraftRecord) => {
+    setEditingNote(null);
+    setEditorTemplateId(draft.templateId);
+    setEditorInitialMode('read');
+    setEditorInitialDraft(draft);
+    setEditorSessionKey((k) => k + 1);
+    setEditorOpen(true);
+  };
+
+  const handleDiscardNewDraft = () => {
+    deleteNoteDraft(profile, null);
+    refreshDrafts();
   };
 
   const handleOpenExistingNote = (note: NoteItem, mode: 'read' | 'write') => {
     setEditingNote(note);
     setEditorInitialMode(mode);
+    setEditorInitialDraft(null);
     setEditorSessionKey((k) => k + 1);
     setEditorOpen(true);
   };
@@ -323,13 +374,17 @@ export const NotesView: React.FC<NotesViewProps> = ({
     return (
       <NoteEditorView
         key={editorSessionKey}
+        profile={profile}
         editingNote={editingNote}
         initialTemplateId={editorTemplateId}
         initialMode={editorInitialMode}
+        initialDraft={editorInitialDraft}
         totalNotesCount={notes.length}
         onCancel={() => {
           setEditorOpen(false);
           setEditingNote(null);
+          setEditorInitialDraft(null);
+          refreshDrafts();
         }}
         onSave={(payload) => {
           const saved = editingNote
@@ -338,6 +393,8 @@ export const NotesView: React.FC<NotesViewProps> = ({
           if (saved) {
             setEditingNote(saved);
           }
+          setEditorInitialDraft(null);
+          refreshDrafts();
           return saved;
         }}
       />
@@ -698,6 +755,41 @@ export const NotesView: React.FC<NotesViewProps> = ({
         </div>
       )}
 
+      {/* Unfinished New Note Draft Recovery Strip */}
+      {unfinishedNewDraft && (
+        <div className="rounded-2xl border border-amber-300 dark:border-amber-700/50 bg-amber-50 dark:bg-amber-950/30 p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-100">
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <History className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-0.5 min-w-0">
+              <p className="font-semibold">
+                Draf catatan baru belum disimpan ({formatDraftTimeLabel(unfinishedNewDraft.savedAt)})
+              </p>
+              <p className="text-amber-800/90 dark:text-amber-200/90 truncate">
+                {unfinishedNewDraft.title.trim()
+                  ? unfinishedNewDraft.title.trim()
+                  : stripMarkdownPreview(unfinishedNewDraft.content, 90)}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleDiscardNewDraft}
+              className="px-3 py-1.5 rounded-xl border border-amber-400/60 dark:border-amber-600/60 font-medium hover:bg-amber-100/70 dark:hover:bg-amber-900/40 cursor-pointer"
+            >
+              Hapus Draf
+            </button>
+            <button
+              type="button"
+              onClick={() => handleResumeNewDraft(unfinishedNewDraft)}
+              className="px-3.5 py-1.5 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+            >
+              Lanjutkan Draf
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Notes List */}
       {filteredNotes.length === 0 ? (
         <div className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-10 text-center space-y-3">
@@ -816,6 +908,23 @@ export const NotesView: React.FC<NotesViewProps> = ({
                           · Docs: {note.syncedDocTitle}
                         </span>
                       )}
+                      {note.attachments && note.attachments.length > 0 && (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#DE4C3A] font-medium">
+                          <span>·</span>
+                          <ImageIcon className="w-3 h-3 shrink-0" />
+                          <span>{summarizeNoteMedia(note.attachments)}</span>
+                        </span>
+                      )}
+                      {(() => {
+                        const d = draftsMap[note.id];
+                        return d && isDraftMeaningfullyDifferentFromNote(d, note) ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                            <span>·</span>
+                            <History className="w-3 h-3 shrink-0" />
+                            <span>Ada draf</span>
+                          </span>
+                        ) : null;
+                      })()}
                     </div>
 
                     <h3 className="text-sm sm:text-[15px] font-semibold text-[#1F2329] dark:text-[#F3F4F6] break-words">
