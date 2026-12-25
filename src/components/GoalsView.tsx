@@ -6,10 +6,11 @@ import {
   Flame,
   Plus,
   RotateCcw,
+  ShieldAlert,
   Target,
   Trash2,
 } from 'lucide-react';
-import type { HabitColor, HabitGoalItem, HabitItem } from '../types/planner';
+import type { HabitColor, HabitGoalItem, HabitItem, HabitRiskCategory } from '../types/planner';
 import { getLocalDateKey } from '../utils/plannerLogic';
 import {
   calculateGoalProgress,
@@ -17,6 +18,7 @@ import {
   formatGoalDurationLabel,
   type GoalStatus,
 } from '../utils/goalsLogic';
+import { computeGoalRiskSummary, formatScoreID } from '../utils/habitRiskLogic';
 
 interface GoalsViewProps {
   goals: HabitGoalItem[];
@@ -28,6 +30,8 @@ interface GoalsViewProps {
   onToggleMilestone: (goalId: string, milestoneId: string) => void;
   onToggleHabitToday: (habitId: string, dateKey: string) => void;
   onGoToHabits: () => void;
+  onAnalyzeGoalRisk?: (goalId: string) => void;
+  tempRiskBoostPct?: number;
 }
 
 const PASTEL_ICON_BG: Record<HabitColor, string> = {
@@ -54,6 +58,12 @@ const STATUS_BADGE_STYLE: Record<GoalStatus, string> = {
   behind: 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300',
   overdue: 'bg-red-50 text-red-700 dark:bg-red-950/50 dark:text-red-300',
   upcoming: 'bg-sky-50 text-sky-700 dark:bg-sky-950/50 dark:text-sky-300',
+};
+
+const RISK_BADGE_STYLE: Record<HabitRiskCategory, string> = {
+  Rendah: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+  Sedang: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+  Tinggi: 'bg-[#FFF3F1] text-[#C93F2E] border-[#DE4C3A]/35 dark:bg-[#2F1D1B] dark:text-[#FCA5A5] dark:border-[#DE4C3A]/40',
 };
 
 const GoalProgressBar: React.FC<{
@@ -99,17 +109,31 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   onToggleMilestone,
   onToggleHabitToday,
   onGoToHabits,
+  onAnalyzeGoalRisk,
+  tempRiskBoostPct = 0,
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'active' | 'completed'>('all');
   const todayKey = getLocalDateKey();
 
   const enrichedGoals = useMemo(
     () =>
-      goals.map((goal) => ({
-        goal,
-        progress: calculateGoalProgress(goal, habits, todayKey),
-      })),
-    [goals, habits, todayKey]
+      goals.map((goal) => {
+        const progress = calculateGoalProgress(goal, habits, todayKey);
+        const riskSummary =
+          !progress.isCompleted && progress.linkedHabits.length > 0
+            ? computeGoalRiskSummary(
+                goal,
+                habits,
+                14,
+                new Date(),
+                7,
+                Math.max(1, Math.min(7, progress.daysRemaining || 7)),
+                tempRiskBoostPct
+              )
+            : null;
+        return { goal, progress, riskSummary };
+      }),
+    [goals, habits, todayKey, tempRiskBoostPct]
   );
 
   const summary = useMemo(() => {
@@ -224,7 +248,7 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {visibleGoals.map(({ goal, progress }) => {
+          {visibleGoals.map(({ goal, progress, riskSummary }) => {
             const barClass = progress.isCompleted ? 'fill-emerald-500' : BAR_FILL[goal.color];
             return (
               <article
@@ -327,6 +351,31 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                         : 'Periode selesai'}
                     </span>
                   </div>
+
+                  {riskSummary && (
+                    <div
+                      className={`mt-1.5 rounded-xl border px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${RISK_BADGE_STYLE[riskSummary.category]}`}
+                    >
+                      <div className="flex items-center gap-1.5 text-[11px] min-w-0 tabular-nums">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span className="font-semibold">
+                          Risiko {riskSummary.category}
+                        </span>
+                        <span className="opacity-85">
+                          · R = {formatScoreID(riskSummary.riskScore)}
+                        </span>
+                      </div>
+                      {onAnalyzeGoalRisk && (
+                        <button
+                          type="button"
+                          onClick={() => onAnalyzeGoalRisk(goal.id)}
+                          className="text-[11px] font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer shrink-0"
+                        >
+                          Cek Risiko
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Linked Habits */}

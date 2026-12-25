@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
   BookOpen,
@@ -25,6 +25,7 @@ import {
   PenTool,
   Play,
   Plus,
+  ShieldAlert,
   Sparkles,
   Target,
   Trash2,
@@ -43,6 +44,8 @@ import type {
   HabitIconName,
   HabitItem,
   HabitReminderTime,
+  HabitRiskLogEntry,
+  TemporaryRiskBoost,
 } from '../types/planner';
 import {
   buildHabitLogRows,
@@ -62,11 +65,19 @@ import {
   isHabitScheduledOnDate,
 } from '../utils/plannerLogic';
 import { generateHabitLogsXLSX } from '../utils/spreadsheetExport';
+import {
+  computeHabitRiskSummary,
+  formatPercentID,
+  formatScoreID,
+  getTemporaryRiskBoostStatus,
+} from '../utils/habitRiskLogic';
 import { GoalsView } from './GoalsView';
+import { HabitRiskView } from './HabitRiskView';
 
 interface HabitsViewProps {
   habits: HabitItem[];
   goals: HabitGoalItem[];
+  riskLogs: HabitRiskLogEntry[];
   onToggleDate: (habitId: string, dateKey: string) => void;
   onToggleSlot: (habitId: string, dateKey: string, slotId: string) => void;
   onStepCount: (habitId: string, dateKey: string, delta: 1 | -1) => void;
@@ -79,6 +90,21 @@ interface HabitsViewProps {
   onDeleteGoal: (goalId: string) => void;
   onToggleGoalCompleted: (goalId: string) => void;
   onToggleGoalMilestone: (goalId: string, milestoneId: string) => void;
+  onSaveRiskLog: (entry: HabitRiskLogEntry) => void;
+  onUpdateRiskLog: (
+    logId: string,
+    patch: Partial<
+      Pick<
+        HabitRiskLogEntry,
+        'label' | 'k' | 'n' | 'useLaplace' | 'm' | 'impactD' | 'failureReason' | 'successReason'
+      >
+    >
+  ) => void;
+  onDeleteRiskLog: (logId: string) => void;
+  onClearAllRiskLogs: () => void;
+  tempRiskBoost?: TemporaryRiskBoost | null;
+  onActivateTempRiskBoost?: (boost: TemporaryRiskBoost) => void;
+  onClearTempRiskBoost?: () => void;
   onStartPomodoroForHabit: (habit: HabitItem) => void;
   onNotify?: (title: string, message: string, variant?: 'success' | 'info' | 'warning') => void;
 }
@@ -100,6 +126,12 @@ const PASTEL_CHECK_BG: Record<HabitColor, string> = {
   violet: 'bg-violet-500 border-violet-500 text-white',
   orange: 'bg-orange-500 border-orange-500 text-white',
 };
+
+const HABIT_RISK_BADGE_STYLE = {
+  Rendah: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+  Sedang: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+  Tinggi: 'bg-[#FFF3F1] text-[#C93F2E] border-[#DE4C3A]/35 dark:bg-[#2F1D1B] dark:text-[#FCA5A5] dark:border-[#DE4C3A]/40',
+} as const;
 
 const DAY_NAMES_SHORT_ID = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
 const MONTH_NAMES_SHORT_ID = [
@@ -271,6 +303,7 @@ const MiniProgressRing: React.FC<{ percent: number }> = ({ percent }) => {
 export const HabitsView: React.FC<HabitsViewProps> = ({
   habits,
   goals,
+  riskLogs,
   onToggleDate,
   onToggleSlot,
   onStepCount,
@@ -283,10 +316,28 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   onDeleteGoal,
   onToggleGoalCompleted,
   onToggleGoalMilestone,
+  onSaveRiskLog,
+  onUpdateRiskLog,
+  onDeleteRiskLog,
+  onClearAllRiskLogs,
+  tempRiskBoost = null,
+  onActivateTempRiskBoost,
+  onClearTempRiskBoost,
   onStartPomodoroForHabit,
   onNotify,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'habits' | 'goals'>('habits');
+  const [activeSubTab, setActiveSubTab] = useState<'habits' | 'goals' | 'risk'>('habits');
+  const [boostNowMs, setBoostNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!tempRiskBoost) return;
+    setBoostNowMs(Date.now());
+    const id = window.setInterval(() => setBoostNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [tempRiskBoost]);
+  const boostStatus = getTemporaryRiskBoostStatus(tempRiskBoost, boostNowMs);
+  const activeBoostPct = boostStatus.isActive && tempRiskBoost ? tempRiskBoost.increasePct : 0;
+  const [riskInitialGoalId, setRiskInitialGoalId] = useState<string | null>(null);
+  const [riskInitialHabitId, setRiskInitialHabitId] = useState<string | null>(null);
   const [reminderFilter, setReminderFilter] = useState<'ALL' | HabitReminderTime>('ALL');
   const [calendarSyncHabit, setCalendarSyncHabit] = useState<HabitItem | null>(null);
   const [showHabitProgressPanel, setShowHabitProgressPanel] = useState(false);
@@ -474,12 +525,16 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           <h1 className="text-2xl font-bold tracking-tight text-[#1F2329] dark:text-[#F3F4F6]">
             {activeSubTab === 'goals'
               ? 'Tujuan & Target Jangka Panjang'
-              : 'Habit Tracker & Konsistensi Belajar'}
+              : activeSubTab === 'risk'
+                ? 'Analisis Peluang & Risiko Kebiasaan'
+                : 'Habit Tracker & Konsistensi Belajar'}
           </h1>
           <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 max-w-xl">
             {activeSubTab === 'goals'
               ? 'Tetapkan target mingguan atau bulanan yang terhubung langsung dengan kebiasaan harian Anda.'
-              : 'Catat rutinitas belajar maupun ibadah beberapa kali sehari, pantau progres langsung, dan sinkronkan ke Google Calendar.'}
+              : activeSubTab === 'risk'
+                ? 'Ukur peluang terlewat dari riwayat nyata kebiasaan Anda, simulasi langkah perbaikan, dan simpan log evaluasi.'
+                : 'Catat rutinitas belajar maupun ibadah beberapa kali sehari, pantau progres langsung, dan sinkronkan ke Google Calendar.'}
           </p>
         </div>
 
@@ -516,7 +571,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                 <span>Kebiasaan Baru</span>
               </button>
             </>
-          ) : (
+          ) : activeSubTab === 'goals' ? (
             <button
               type="button"
               onClick={onOpenNewGoal}
@@ -525,30 +580,30 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
               <Plus className="w-4 h-4 shrink-0" />
               <span>Tujuan Baru</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
-      {/* Dedicated Sub-Menu Switcher: Kebiasaan vs Tujuan (Goals) */}
+      {/* Dedicated Sub-Menu Switcher: Kebiasaan vs Tujuan (Goals) vs Analisis Risiko */}
       <div
         role="tablist"
-        aria-label="Sub-menu kebiasaan dan tujuan"
-        className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B] w-full sm:w-auto"
+        aria-label="Sub-menu kebiasaan, tujuan, dan analisis risiko"
+        className="grid grid-cols-3 sm:inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B] w-full sm:w-auto"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeSubTab === 'habits'}
           onClick={() => setActiveSubTab('habits')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+          className={`inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer min-h-[46px] sm:min-h-[40px] min-w-0 ${
             activeSubTab === 'habits'
               ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
               : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
           }`}
         >
           <Flame className={`w-4 h-4 shrink-0 ${activeSubTab === 'habits' ? 'text-[#DE4C3A]' : ''}`} />
-          <span>Kebiasaan</span>
-          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+          <span className="truncate">Kebiasaan</span>
+          <span className="hidden sm:inline text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
             ({habits.length})
           </span>
         </button>
@@ -558,19 +613,62 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           role="tab"
           aria-selected={activeSubTab === 'goals'}
           onClick={() => setActiveSubTab('goals')}
-          className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors whitespace-nowrap cursor-pointer min-h-[40px] ${
+          className={`inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer min-h-[46px] sm:min-h-[40px] min-w-0 ${
             activeSubTab === 'goals'
               ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
               : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
           }`}
         >
           <Target className={`w-4 h-4 shrink-0 ${activeSubTab === 'goals' ? 'text-[#DE4C3A]' : ''}`} />
-          <span>Tujuan (Goals)</span>
-          <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+          <span className="sm:hidden truncate">Tujuan</span>
+          <span className="hidden sm:inline whitespace-nowrap">Tujuan (Goals)</span>
+          <span className="hidden sm:inline text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
             ({goals.length})
           </span>
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeSubTab === 'risk'}
+          onClick={() => setActiveSubTab('risk')}
+          className={`inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-2 sm:px-4 py-2 sm:py-2.5 rounded-lg text-xs sm:text-sm font-medium transition-colors cursor-pointer min-h-[46px] sm:min-h-[40px] min-w-0 ${
+            activeSubTab === 'risk'
+              ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+              : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+          }`}
+        >
+          <ShieldAlert className={`w-4 h-4 shrink-0 ${activeSubTab === 'risk' ? 'text-[#DE4C3A]' : ''}`} />
+          <span className="sm:hidden truncate">Risiko</span>
+          <span className="hidden sm:inline whitespace-nowrap">Analisis Risiko</span>
+          {riskLogs.length > 0 && (
+            <span className="hidden sm:inline text-xs text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+              ({riskLogs.length})
+            </span>
+          )}
+        </button>
       </div>
+
+      {activeSubTab !== 'risk' && boostStatus.isActive && tempRiskBoost && (
+        <div className="rounded-xl border border-amber-300/80 dark:border-amber-700/60 bg-amber-50/90 dark:bg-amber-950/35 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-amber-900 dark:text-amber-200 tabular-nums">
+            <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+            <span className="font-semibold">
+              {tempRiskBoost.label} (+{tempRiskBoost.increasePct}%)
+            </span>
+            <span className="opacity-80">· Sisa {boostStatus.remainingLabel}</span>
+          </div>
+          {onClearTempRiskBoost && (
+            <button
+              type="button"
+              onClick={onClearTempRiskBoost}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#1E1F22] border border-amber-300 dark:border-amber-700 text-[11px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100/60 dark:hover:bg-amber-900/30 cursor-pointer"
+            >
+              Kembali Normal
+            </button>
+          )}
+        </div>
+      )}
 
       {activeSubTab === 'goals' ? (
         <GoalsView
@@ -583,6 +681,31 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           onToggleMilestone={onToggleGoalMilestone}
           onToggleHabitToday={onToggleDate}
           onGoToHabits={() => setActiveSubTab('habits')}
+          tempRiskBoostPct={activeBoostPct}
+          onAnalyzeGoalRisk={(goalId) => {
+            setRiskInitialHabitId(null);
+            setRiskInitialGoalId(goalId);
+            setActiveSubTab('risk');
+          }}
+        />
+      ) : activeSubTab === 'risk' ? (
+        <HabitRiskView
+          habits={habits}
+          goals={goals}
+          initialHabitId={riskInitialHabitId}
+          onClearInitialHabit={() => setRiskInitialHabitId(null)}
+          initialGoalId={riskInitialGoalId}
+          onClearInitialGoal={() => setRiskInitialGoalId(null)}
+          riskLogs={riskLogs}
+          tempRiskBoost={tempRiskBoost}
+          onActivateTempRiskBoost={onActivateTempRiskBoost}
+          onClearTempRiskBoost={onClearTempRiskBoost}
+          onSaveLog={onSaveRiskLog}
+          onUpdateLog={onUpdateRiskLog}
+          onDeleteLog={onDeleteRiskLog}
+          onClearAllLogs={onClearAllRiskLogs}
+          onGoToHabits={() => setActiveSubTab('habits')}
+          onGoToGoals={() => setActiveSubTab('goals')}
         />
       ) : (
         <>
@@ -757,6 +880,14 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
             const isCountHabit = habit.targetType === 'count';
             const calendarEventsCount =
               isCountHabit ? Math.max(1, habit.dailySlots?.length || dailyProg.target) : 1;
+            const habitRisk = computeHabitRiskSummary(
+              habit,
+              7,
+              new Date(),
+              7,
+              7,
+              activeBoostPct
+            );
 
             return (
               <div
@@ -957,6 +1088,31 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
                     isComplete={doneToday}
                     label={`Progres kebiasaan ${habit.name}`}
                   />
+                  {habitRisk && (
+                    <div
+                      className={`mt-2 rounded-xl border px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] tabular-nums ${HABIT_RISK_BADGE_STYLE[habitRisk.category]}`}
+                    >
+                      <span className="inline-flex items-center gap-1.5 min-w-0">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span className="font-semibold">Risiko {habitRisk.category}</span>
+                        <span className="opacity-85">· R = {formatScoreID(habitRisk.riskScore)}</span>
+                        <span className="hidden sm:inline opacity-80">
+                          · Aman 7h: {formatPercentID(habitRisk.streakSurvival, 0)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRiskInitialGoalId(null);
+                          setRiskInitialHabitId(habit.id);
+                          setActiveSubTab('risk');
+                        }}
+                        className="font-semibold underline underline-offset-2 hover:opacity-80 cursor-pointer shrink-0"
+                      >
+                        Cek Risiko
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* 7-Day Weekly Grid */}

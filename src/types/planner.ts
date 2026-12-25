@@ -153,6 +153,43 @@ export interface HabitGoalItem {
   createdAt: string; // ISO string
 }
 
+export type HabitRiskPeriodDays = 7 | 14 | 30;
+export type HabitRiskProjectionMode = 'daily' | 'weekly' | 'custom';
+export type HabitRiskCategory = 'Rendah' | 'Sedang' | 'Tinggi';
+
+export interface HabitRiskLogEntry {
+  id: string;
+  habitId: string;
+  habitName: string;
+  goalId?: string;
+  goalTitle?: string;
+  label?: string;
+  date: string; // ISO string
+  periodDays: HabitRiskPeriodDays;
+  k: number; // jumlah terlewat / gagal
+  n: number; // jumlah jadwal
+  useLaplace: boolean;
+  m: number; // percobaan proyeksi ke depan
+  impactD: number; // 1–10
+  pBase: number;
+  pLaplace: number;
+  pUsed: number;
+  pRepeat: number; // 1 - (1 - pUsed)^m
+  riskScore: number; // pRepeat * impactD
+  category: HabitRiskCategory;
+  failureReason?: string;
+  successReason?: string;
+}
+
+export interface TemporaryRiskBoost {
+  id: string;
+  label: string;
+  increasePct: number; // e.g. 40 means +40% vulnerability
+  durationMinutes: number;
+  startedAt: string; // ISO string
+  expiresAt: string; // ISO string
+}
+
 export type GroqModelId = 'openai/gpt-oss-120b' | 'llama-3.3-70b-versatile';
 export type GeminiModelId = 'gemini-4-hydrogen' | 'gemini-3.6-flash' | 'gemini-3.5-flash-lite';
 

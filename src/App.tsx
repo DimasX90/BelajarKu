@@ -22,6 +22,7 @@ import type {
   GoogleDocFileSummary,
   HabitGoalItem,
   HabitItem,
+  HabitRiskLogEntry,
   InAppBanner,
   NoteItem,
   NoteMediaItem,
@@ -32,6 +33,7 @@ import type {
   TaskCategory,
   TaskFocusBlock,
   TaskItem,
+  TemporaryRiskBoost,
 } from './types/planner';
 import { createSeedHabits, createSeedTasks, DEFAULT_AI_SETTINGS } from './data/seedData';
 import {
@@ -67,6 +69,12 @@ import { HabitsView } from './components/HabitsView';
 import { HabitFormModal } from './components/HabitFormModal';
 import { GoalFormModal } from './components/GoalFormModal';
 import { generateGoalId } from './utils/goalsLogic';
+import {
+  getHabitRiskLogsKey,
+  getTempRiskBoostKey,
+  getTemporaryRiskBoostStatus,
+  recalculateRiskLogEntry,
+} from './utils/habitRiskLogic';
 import { PomodoroView } from './components/PomodoroView';
 import { usePomodoroTimer, type PomodoroTarget } from './hooks/usePomodoroTimer';
 import { sendSystemNotification } from './utils/notifications';
@@ -201,6 +209,13 @@ export default function App() {
   const [goals, setGoals] = useState<HabitGoalItem[]>(() =>
     loadJSON<HabitGoalItem[]>(getGoalsKey(activeProfile), [])
   );
+  const [riskLogs, setRiskLogs] = useState<HabitRiskLogEntry[]>(() =>
+    loadJSON<HabitRiskLogEntry[]>(getHabitRiskLogsKey(activeProfile), [])
+  );
+  const [tempRiskBoost, setTempRiskBoost] = useState<TemporaryRiskBoost | null>(() => {
+    const saved = loadJSON<TemporaryRiskBoost | null>(getTempRiskBoostKey(activeProfile), null);
+    return saved && getTemporaryRiskBoostStatus(saved).isActive ? saved : null;
+  });
   const [notes, setNotes] = useState<NoteItem[]>(() =>
     normalizeNoteOrders(loadJSON(getNotesKey(activeProfile), createSeedNotes(activeProfile)))
   );
@@ -316,6 +331,45 @@ export default function App() {
       // ignore
     }
   }, [goals, activeProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getHabitRiskLogsKey(activeProfile), JSON.stringify(riskLogs));
+    } catch {
+      // ignore
+    }
+  }, [riskLogs, activeProfile]);
+
+  useEffect(() => {
+    try {
+      const key = getTempRiskBoostKey(activeProfile);
+      if (tempRiskBoost) {
+        localStorage.setItem(key, JSON.stringify(tempRiskBoost));
+      } else {
+        localStorage.removeItem(key);
+      }
+    } catch {
+      // ignore
+    }
+  }, [tempRiskBoost, activeProfile]);
+
+  useEffect(() => {
+    if (!tempRiskBoost) return;
+    const checkExpiry = () => {
+      if (!getTemporaryRiskBoostStatus(tempRiskBoost, Date.now()).isActive) {
+        setTempRiskBoost(null);
+        setBanner({
+          id: String(Date.now()),
+          title: 'Kerentanan Kembali Normal',
+          message: `Durasi "${tempRiskBoost.label}" sudah selesai. Perhitungan risiko kembali ke nilai normal.`,
+          variant: 'info',
+        });
+      }
+    };
+    checkExpiry();
+    const timer = window.setInterval(checkExpiry, 1000);
+    return () => window.clearInterval(timer);
+  }, [tempRiskBoost]);
 
   useEffect(() => {
     try {
@@ -647,6 +701,9 @@ export default function App() {
     setFocusBlocks(loadJSON<TaskFocusBlock[]>(getFocusBlocksKey(nextProfile), []));
     setHabits(loadJSON(getHabitsKey(nextProfile), createSeedHabits(nextProfile)));
     setGoals(loadJSON<HabitGoalItem[]>(getGoalsKey(nextProfile), []));
+    setRiskLogs(loadJSON<HabitRiskLogEntry[]>(getHabitRiskLogsKey(nextProfile), []));
+    const savedBoost = loadJSON<TemporaryRiskBoost | null>(getTempRiskBoostKey(nextProfile), null);
+    setTempRiskBoost(savedBoost && getTemporaryRiskBoostStatus(savedBoost).isActive ? savedBoost : null);
     setNotes(normalizeNoteOrders(loadJSON(getNotesKey(nextProfile), createSeedNotes(nextProfile))));
     setSyncedDocsMeta(loadJSON<GoogleDocFileSummary[]>(getSyncedDocsKey(nextProfile), []));
     const nextSessions = loadJSON<ChatSession[]>(getChatSessionsKey(nextProfile), []);
@@ -1046,6 +1103,36 @@ export default function App() {
       playChecklistCompleteChime(checklistSoundEnabled);
       notify('Tujuan Tercapai!', `"${targetGoal.title}" ditandai selesai.`, 'success');
     }
+  };
+
+  const handleSaveRiskLog = (entry: HabitRiskLogEntry) => {
+    setRiskLogs((prev) => [entry, ...prev]);
+    notify('Snapshot Evaluasi Disimpan', `Evaluasi "${entry.label || entry.habitName}" tercatat.`, 'success');
+  };
+
+  const handleUpdateRiskLog = (
+    logId: string,
+    patch: Partial<
+      Pick<
+        HabitRiskLogEntry,
+        'label' | 'k' | 'n' | 'useLaplace' | 'm' | 'impactD' | 'failureReason' | 'successReason'
+      >
+    >
+  ) => {
+    setRiskLogs((prev) =>
+      prev.map((log) => (log.id === logId ? recalculateRiskLogEntry(log, patch) : log))
+    );
+    notify('Snapshot Diperbarui', 'Skor risiko dan kategori dihitung ulang otomatis.', 'success');
+  };
+
+  const handleDeleteRiskLog = (logId: string) => {
+    setRiskLogs((prev) => prev.filter((log) => log.id !== logId));
+    notify('Snapshot Dihapus', 'Catatan evaluasi dihapus dari riwayat.', 'info');
+  };
+
+  const handleClearAllRiskLogs = () => {
+    setRiskLogs([]);
+    notify('Riwayat Dibersihkan', 'Semua snapshot evaluasi profil ini telah dihapus.', 'info');
   };
 
   const handleToggleGoalMilestone = (goalId: string, milestoneId: string) => {
@@ -1513,6 +1600,7 @@ export default function App() {
                 <HabitsView
                   habits={habits}
                   goals={goals}
+                  riskLogs={riskLogs}
                   onToggleDate={handleToggleHabitDate}
                   onToggleSlot={handleToggleHabitSlot}
                   onStepCount={handleStepHabitCount}
@@ -1561,6 +1649,29 @@ export default function App() {
                   onDeleteGoal={handleDeleteGoal}
                   onToggleGoalCompleted={handleToggleGoalCompleted}
                   onToggleGoalMilestone={handleToggleGoalMilestone}
+                  onSaveRiskLog={handleSaveRiskLog}
+                  onUpdateRiskLog={handleUpdateRiskLog}
+                  onDeleteRiskLog={handleDeleteRiskLog}
+                  onClearAllRiskLogs={handleClearAllRiskLogs}
+                  tempRiskBoost={tempRiskBoost}
+                  onActivateTempRiskBoost={(boost) => {
+                    setTempRiskBoost(boost);
+                    notify(
+                      'Kerentanan Sementara Aktif',
+                      `${boost.label} (+${boost.increasePct}%) aktif dan akan kembali normal otomatis saat waktu habis.`,
+                      'warning'
+                    );
+                  }}
+                  onClearTempRiskBoost={() => {
+                    if (!tempRiskBoost) return;
+                    const label = tempRiskBoost.label;
+                    setTempRiskBoost(null);
+                    notify(
+                      'Kembali Normal',
+                      `Mode "${label}" dimatikan. Perhitungan risiko kembali ke angka normal.`,
+                      'info'
+                    );
+                  }}
                   onStartPomodoroForHabit={(habit) => {
                     pomodoro.changeTarget({ kind: 'habit', habitId: habit.id });
                     setActiveTab('pomodoro');
