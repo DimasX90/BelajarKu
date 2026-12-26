@@ -35,6 +35,15 @@ async function registerServiceWorkerSafely() {
     if (!contentType.toLowerCase().includes('javascript')) {
       return;
     }
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    if (hadController) {
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloaded) return;
+        reloaded = true;
+        window.location.reload();
+      });
+    }
     const registration = await navigator.serviceWorker.register(swUrl, {
       scope: '/',
       updateViaCache: 'none',
