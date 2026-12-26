@@ -680,12 +680,37 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
           contextType: sourceMode,
         }),
       });
-      const data = (await response.json().catch(() => ({}))) as {
-        analysis?: RiskAudioAnalysis;
-        error?: string;
-      };
+      const rawText = await response.text();
+      let data: { analysis?: RiskAudioAnalysis; error?: string } = {};
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as { analysis?: RiskAudioAnalysis; error?: string };
+        } catch {
+          data = {};
+        }
+      }
       if (!response.ok || !data.analysis) {
-        throw new Error(data.error || 'AI gagal menganalisa rekaman audio. Coba ulangi sebentar lagi.');
+        if (data.error) {
+          throw new Error(data.error);
+        }
+        if (response.status === 404) {
+          throw new Error(
+            'Layanan analisa audio belum tersedia di server ini (HTTP 404). Pastikan versi terbaru sudah aktif.'
+          );
+        }
+        if (response.status === 413) {
+          throw new Error(
+            'Ukuran audio terlalu besar untuk dikirim ke server (HTTP 413). Coba rekam lebih singkat atau kompres audionya.'
+          );
+        }
+        if (response.status === 504 || response.status === 408) {
+          throw new Error(
+            `Waktu proses habis (HTTP ${response.status}). Coba rekam audio yang lebih singkat lalu ulangi.`
+          );
+        }
+        throw new Error(
+          `AI gagal menganalisa rekaman audio (HTTP ${response.status}). Coba ulangi sebentar lagi.`
+        );
       }
       setAudioAnalysis(data.analysis);
     } catch (err) {

@@ -325,9 +325,9 @@ app.post('/api/ai/gemini', async (req, res) => {
 });
 
 const RISK_AUDIO_MODELS = [
-  'gemini-4-hydrogen',
-  'gemini-helium',
-  'gemini-3.5-flash-lite',
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const },
+  { model: 'gemini-helium', thinkingLevel: 'minimal' as const },
+  { model: 'gemini-4-hydrogen', thinkingLevel: 'low' as const },
 ] as const;
 
 const RISK_AUDIO_SCHEMA = {
@@ -417,6 +417,16 @@ function clampServerScore(val: unknown): number {
   return Math.max(1, Math.min(10, Math.round(n)));
 }
 
+function extractRiskJsonObject(raw: string): Record<string, unknown> {
+  const trimmed = (raw || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced?.[1]?.trim() || trimmed;
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  const jsonText = start >= 0 && end > start ? candidate.slice(start, end + 1) : candidate;
+  return JSON.parse(jsonText) as Record<string, unknown>;
+}
+
 app.post('/api/ai/risk-audio', async (req, res) => {
   try {
     const {
@@ -474,7 +484,7 @@ Lalu transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–
 - S (Keparahan / Dampak jika terjadi): 1 = tidak terasa, 3 = ringan, 5 = sedang, 7 = berat, 9 = sangat berbahaya / merugikan besar, 10 = fatal/maksimal.
 - O (Kemungkinan terjadi): 1 = hampir tidak pernah, 3 = jarang, 5 = kadang-kadang, 7 = sering, 9 = sangat sering, 10 = hampir pasti setiap saat.
 - D (Kesulitan deteksi sebelum terdampak): 1 = pasti langsung sadar sejak awal, 3 = mudah disadari, 5 = sedang/kadang terlambat sadar, 7 = sulit disadari, 9 = hampir tak terlihat/spontan tanpa tanda, 10 = sama sekali tidak sadar sampai sudah terjadi.
-Jika audio tidak berisi ucapan yang jelas tentang keluhan/pengalaman, isi transcript dengan apa adanya (mis. "Tidak terdengar ucapan yang jelas") dan jelaskan di summary dengan jujur. Kembalikan JSON sesuai skema.`;
+Jika audio hening, hanya berisi noise, atau tidak terdengar ucapan yang jelas, JANGAN pernah mengarang isi ucapan — isi transcript dengan "Tidak terdengar ucapan yang jelas." dan jelaskan secara jujur di summary. Kembalikan JSON sesuai skema.`;
 
     const promptText = `Konteks ${contextLabel}: "${safeContextName}".
 Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
@@ -483,7 +493,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
     for (const candidate of RISK_AUDIO_MODELS) {
       try {
         const interaction = await ai.interactions.create({
-          model: candidate,
+          model: candidate.model,
           system_instruction: systemInstruction,
           input: [
             {
@@ -497,7 +507,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
             },
           ],
           generation_config: {
-            thinking_level: 'low',
+            thinking_level: candidate.thinkingLevel,
           },
           response_format: {
             type: 'text',
@@ -512,14 +522,12 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
           throw new Error('Respons analisa audio kosong.');
         }
 
-        const fenced = rawOut.match(/```(?:json)?\s*([\s\S]*?)```/i);
-        const jsonCandidate = fenced?.[1]?.trim() || rawOut;
-        const parsed = JSON.parse(jsonCandidate) as Record<string, unknown>;
+        const parsed = extractRiskJsonObject(rawOut);
         const str = (key: string) =>
           typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '';
 
         res.json({
-          modelUsed: candidate,
+          modelUsed: candidate.model,
           analysis: {
             transcript: str('transcript'),
             severity: clampServerScore(parsed.severity),
@@ -538,6 +546,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[risk-audio] ${candidate.model} (${cleanMime}, ${cleanBase64.length} chars) failed:`, msg);
         if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
           res.status(403).json({
             error: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.',
@@ -559,6 +568,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
     res.status(502).json({ error: fallbackMsg });
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Gagal memproses audio.';
+    console.error('[risk-audio] handler error:', message);
     res.status(502).json({ error: message });
   }
 });
