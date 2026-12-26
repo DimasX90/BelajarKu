@@ -54,6 +54,7 @@ import { AssistantMarkdown } from './AssistantMarkdown';
 import {
   blobToBase64,
   formatRecordingSeconds,
+  inferAudioMimeFromFile,
   normalizeAudioMimeType,
   type RiskAudioAnalysis,
 } from '../utils/riskAudioLogic';
@@ -659,7 +660,8 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       return;
     }
     if (blob.size > 9 * 1024 * 1024) {
-      setAudioError('Ukuran audio terlalu besar (maks. 9 MB). Coba rekam sekitar 1–3 menit.');
+      const sizeMb = (blob.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+      setAudioError(`Ukuran audio terlalu besar (${sizeMb} MB, maks. 9 MB). Coba rekam lebih singkat atau kompres audionya.`);
       return;
     }
 
@@ -803,11 +805,14 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (file.type && !file.type.startsWith('audio/')) {
-      setAudioError('Pilih file audio yang valid (mis. .mp3, .wav, .m4a, .webm, .ogg).');
+    const inferredMime = inferAudioMimeFromFile(file);
+    if (!inferredMime) {
+      setAudioError(
+        `Format file "${file.name}" belum didukung. Pilih file audio seperti .mp3, .m4a, .aac, .wav, .ogg, .webm, .amr, atau .3gp.`
+      );
       return;
     }
-    void analyzeAudioBlob(file, file.type || 'audio/webm');
+    void analyzeAudioBlob(file, inferredMime);
   };
 
   const applyAudioAnalysisToEvaluation = () => {
@@ -1208,8 +1213,8 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
 
         {/* Voice / Audio AI Risk Analysis */}
         <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-3">
-          <div className="flex flex-wrap items-start justify-between gap-2">
-            <div className="flex items-start gap-2 min-w-0">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
               <Sparkles className="w-4 h-4 text-[#DE4C3A] shrink-0 mt-0.5" />
               <div className="min-w-0">
                 <h3 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
@@ -1236,7 +1241,7 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
           <input
             ref={audioFileInputRef}
             type="file"
-            accept="audio/*"
+            accept="audio/*,.mp3,.wav,.m4a,.mp4,.aac,.ogg,.opus,.webm,.flac,.3gp,.amr"
             onChange={handleAudioFileSelected}
             className="hidden"
           />

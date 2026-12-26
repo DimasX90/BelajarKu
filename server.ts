@@ -397,9 +397,16 @@ const RISK_AUDIO_SCHEMA = {
 function sanitizeRiskAudioMime(rawMime?: string): string {
   const base = (rawMime || '').split(';')[0].trim().toLowerCase();
   if (!base) return 'audio/webm';
-  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/mp4a-latm' || base === 'video/mp4') {
+    return 'audio/mp4';
+  }
   if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
-  if (base === 'audio/mpeg3' || base === 'audio/x-mpeg-3') return 'audio/mp3';
+  if (base === 'audio/mpeg3' || base === 'audio/x-mpeg-3' || base === 'audio/mpeg') return 'audio/mp3';
+  if (base === 'audio/x-aac') return 'audio/aac';
+  if (base === 'audio/x-flac') return 'audio/flac';
+  if (base === 'video/webm') return 'audio/webm';
+  if (base === 'video/ogg' || base === 'audio/opus') return 'audio/ogg';
+  if (base === 'video/3gpp' || base === 'audio/3gp') return 'audio/3gpp';
   if (base.startsWith('audio/')) return base;
   return 'audio/webm';
 }

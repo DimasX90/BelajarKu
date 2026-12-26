@@ -12,14 +12,62 @@ export interface RiskAudioAnalysis {
   recommendation: string;
 }
 
+const AUDIO_EXT_TO_MIME: Record<string, string> = {
+  '.mp3': 'audio/mp3',
+  '.mpeg': 'audio/mp3',
+  '.wav': 'audio/wav',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'audio/mp4',
+  '.aac': 'audio/aac',
+  '.ogg': 'audio/ogg',
+  '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg',
+  '.webm': 'audio/webm',
+  '.flac': 'audio/flac',
+  '.amr': 'audio/amr',
+  '.3gp': 'audio/3gpp',
+  '.3gpp': 'audio/3gpp',
+};
+
 export function normalizeAudioMimeType(rawMime?: string): string {
   const base = (rawMime || '').split(';')[0].trim().toLowerCase();
   if (!base) return 'audio/webm';
-  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a' || base === 'audio/mp4a-latm' || base === 'video/mp4') {
+    return 'audio/mp4';
+  }
   if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
-  if (base === 'audio/mpeg3' || base === 'audio/x-mpeg-3') return 'audio/mp3';
+  if (base === 'audio/mpeg3' || base === 'audio/x-mpeg-3' || base === 'audio/mpeg') return 'audio/mp3';
+  if (base === 'audio/x-aac') return 'audio/aac';
+  if (base === 'audio/x-flac') return 'audio/flac';
+  if (base === 'video/webm') return 'audio/webm';
+  if (base === 'video/ogg' || base === 'audio/opus') return 'audio/ogg';
+  if (base === 'video/3gpp' || base === 'audio/3gp') return 'audio/3gpp';
   if (base.startsWith('audio/')) return base;
   return 'audio/webm';
+}
+
+export function inferAudioMimeFromFile(file: { name?: string; type?: string }): string | null {
+  const rawMime = (file.type || '').split(';')[0].trim().toLowerCase();
+  const fileName = (file.name || '').trim().toLowerCase();
+  const dotIdx = fileName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? fileName.slice(dotIdx) : '';
+  const extMime = AUDIO_EXT_TO_MIME[ext] || null;
+
+  if (rawMime.startsWith('audio/')) {
+    return normalizeAudioMimeType(rawMime);
+  }
+  if (extMime) {
+    return extMime;
+  }
+  if (
+    rawMime === 'video/mp4' ||
+    rawMime === 'video/webm' ||
+    rawMime === 'video/ogg' ||
+    rawMime === 'video/3gpp'
+  ) {
+    return normalizeAudioMimeType(rawMime);
+  }
+  return null;
 }
 
 export function clampFmeaScore(value: unknown, fallback = 5): number {

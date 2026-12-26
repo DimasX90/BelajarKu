@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clampFmeaScore,
   formatRecordingSeconds,
+  inferAudioMimeFromFile,
   normalizeAudioMimeType,
   parseRiskAudioAnalysis,
 } from './riskAudioLogic';
@@ -10,9 +11,22 @@ import {
 test('normalizeAudioMimeType strips codecs and normalizes common mobile audio types', () => {
   assert.equal(normalizeAudioMimeType('audio/webm;codecs=opus'), 'audio/webm');
   assert.equal(normalizeAudioMimeType('audio/x-m4a'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('video/mp4'), 'audio/mp4');
+  assert.equal(normalizeAudioMimeType('video/3gpp'), 'audio/3gpp');
   assert.equal(normalizeAudioMimeType('audio/wave'), 'audio/wav');
   assert.equal(normalizeAudioMimeType(''), 'audio/webm');
   assert.equal(normalizeAudioMimeType('application/octet-stream'), 'audio/webm');
+});
+
+test('inferAudioMimeFromFile accepts mobile recorder files and rejects non-audio files', () => {
+  assert.equal(inferAudioMimeFromFile({ name: 'Rekaman.m4a', type: 'video/mp4' }), 'audio/mp4');
+  assert.equal(
+    inferAudioMimeFromFile({ name: 'Catatan.3gp', type: 'application/octet-stream' }),
+    'audio/3gpp'
+  );
+  assert.equal(inferAudioMimeFromFile({ name: 'suara.opus', type: '' }), 'audio/ogg');
+  assert.equal(inferAudioMimeFromFile({ name: 'memo.amr', type: 'application/octet-stream' }), 'audio/amr');
+  assert.equal(inferAudioMimeFromFile({ name: 'foto.jpg', type: 'image/jpeg' }), null);
 });
 
 test('clampFmeaScore rounds and clamps values into 1..10', () => {
