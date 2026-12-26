@@ -516,17 +516,24 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
       };
     };
 
-    const generateModels = ['gemini-3.5-flash-lite', ...PUBLIC_GEMINI_MODELS];
+    const generateModels = trimmedCustomKey
+      ? ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash']
+      : ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
     let lastErr: unknown = null;
 
     for (const modelName of generateModels) {
       const controller = new AbortController();
       const timeoutTimer = setTimeout(
         () => controller.abort(new Error(`Timeout pada ${modelName}`)),
-        22_000
+        18_000
       );
       try {
         const thinkingLevel = getThinkingLevelForModel(modelName);
+        const thinkingConfig = /^gemini-2\.5-flash/i.test(modelName)
+          ? { thinkingBudget: 0 }
+          : thinkingLevel
+            ? { thinkingLevel }
+            : undefined;
         const response = await ai.models.generateContent({
           model: modelName,
           contents: [
@@ -545,7 +552,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
           ],
           config: {
             abortSignal: controller.signal,
-            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             systemInstruction,
             responseMimeType: 'application/json',
           },

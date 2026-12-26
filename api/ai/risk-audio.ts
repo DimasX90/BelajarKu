@@ -12,8 +12,8 @@ const AISTUDIO_INTERACTION_MODELS = [
 ] as const;
 
 const PUBLIC_AUDIO_MODELS = [
-  'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
+  'gemini-2.5-flash',
   'gemini-2.0-flash',
 ] as const;
 
@@ -139,11 +139,17 @@ function formatRiskAudioPayload(parsed: Record<string, unknown>) {
   };
 }
 
-function getThinkingLevelForModel(modelName: string): ThinkingLevel | undefined {
+function getThinkingConfigForModel(modelName: string): { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } | undefined {
+  if (/^gemini-2\.5-flash/i.test(modelName)) {
+    return { thinkingBudget: 0 };
+  }
   if (!/^gemini-(3|4)/i.test(modelName)) return undefined;
-  return modelName === 'gemini-3.5-flash-lite'
-    ? ThinkingLevel.MINIMAL
-    : ThinkingLevel.LOW;
+  return {
+    thinkingLevel:
+      modelName === 'gemini-3.5-flash-lite'
+        ? ThinkingLevel.MINIMAL
+        : ThinkingLevel.LOW,
+  };
 }
 
 function isFatalKeyError(msg: string): boolean {
@@ -256,7 +262,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript (string), severity (inte
     const promptText = `Konteks ${contextLabel}: "${safeContextName}".
 Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
 
-    const generateContentModels = isVercel
+    const generateContentModels = preferPublicModels
       ? [...PUBLIC_AUDIO_MODELS, 'gemini-3.5-flash-lite']
       : ['gemini-3.5-flash-lite', ...PUBLIC_AUDIO_MODELS];
 
@@ -267,10 +273,10 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
       const controller = new AbortController();
       const timeoutTimer = setTimeout(
         () => controller.abort(new Error(`Timeout pada ${modelName}`)),
-        22_000
+        18_000
       );
       try {
-        const thinkingLevel = getThinkingLevelForModel(modelName);
+        const thinkingConfig = getThinkingConfigForModel(modelName);
         const response = await ai.models.generateContent({
           model: modelName,
           contents: [
@@ -289,7 +295,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
           ],
           config: {
             abortSignal: controller.signal,
-            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+            ...(thinkingConfig ? { thinkingConfig } : {}),
             systemInstruction,
             responseMimeType: 'application/json',
           },
@@ -327,8 +333,9 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
       }
     }
 
-    // Secondary fallback: Interactions API (useful in AI Studio environments)
-    for (const candidate of AISTUDIO_INTERACTION_MODELS) {
+    // Secondary fallback: Interactions API (only in AI Studio environment with internal aliases)
+    if (!preferPublicModels) {
+      for (const candidate of AISTUDIO_INTERACTION_MODELS) {
       try {
         const interaction = await ai.interactions.create({
           model: candidate.model,
@@ -382,6 +389,7 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
           return;
         }
         continue;
+      }
       }
     }
 

@@ -677,7 +677,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     setNewAudioPreview(blob);
     setIsAnalyzingAudio(true);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 50_000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 90_000);
     const VERCEL_SAFE_RAW_BYTES = 3_100_000;
     try {
       const originalMime = normalizeAudioMimeType(rawMime || blob.type);
@@ -691,55 +691,82 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
         const safeContextName = activeSourceName.trim() || 'Aktivitas / Kebiasaan pengguna';
         const systemText = `Anda adalah analis risiko perilaku & keselamatan pribadi berbasis FMEA (RPN = S × O × D + AP) yang ramah, objektif, dan berbahasa Indonesia natural.
 Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat.
-Transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–10:
+Transkripsikan ucapan pengguna secara rapi dan ringkas (tanpa mengulang kata-kata jeda), lalu berikan penilaian skala 1–10:
 - S (Keparahan/Dampak): 1 = tidak terasa, 5 = sedang, 10 = fatal/maksimal.
 - O (Kemungkinan terjadi): 1 = hampir tidak pernah, 5 = kadang-kadang, 10 = hampir pasti.
 - D (Kesulitan deteksi): 1 = pasti langsung sadar, 5 = sedang, 10 = sama sekali tidak sadar.
 Jika audio hening atau tidak terdengar ucapan jelas, jangan mengarang — isi transcript dengan "Tidak terdengar ucapan yang jelas."
 Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10), occurrence (integer 1-10), detection (integer 1-10), severityReason, occurrenceReason, detectionReason, summary, failureReasons, successReasons, recommendation.`;
         const promptText = `Konteks ${contextLabel}: "${safeContextName}". Transkripsikan dan analisa risiko dari rekaman audio ini.`;
-        const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+        const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
         let lastMsg = 'AI gagal menganalisa rekaman audio.';
         for (const modelName of models) {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-            modelName
-          )}:generateContent?key=${encodeURIComponent(customApiKey)}`;
-          const res = await fetch(url, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              system_instruction: { parts: [{ text: systemText }] },
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inline_data: { mime_type: targetMime, data: targetBase64 } },
-                    { text: promptText },
-                  ],
-                },
-              ],
-              generationConfig: { responseMimeType: 'application/json' },
-            }),
-          });
-          const payload = (await res.json().catch(() => null)) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-            error?: { message?: string };
-          } | null;
-          if (!res.ok) {
-            lastMsg = payload?.error?.message || `HTTP ${res.status}`;
-            if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(lastMsg)) {
-              throw new Error('Gemini API Key di Setelan tidak valid atau tidak memiliki izin.');
-            }
-            continue;
+          const perModelController = new AbortController();
+          const onParentAbort = () => perModelController.abort();
+          if (controller.signal.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
           }
-          const textOut =
-            payload?.candidates?.[0]?.content?.parts
-              ?.map((p) => p.text || '')
-              .join('')
-              .trim() || '';
-          const parsed = parseRiskAudioAnalysis(textOut);
-          if (parsed) return parsed;
+          controller.signal.addEventListener('abort', onParentAbort, { once: true });
+          const perModelTimer = window.setTimeout(() => perModelController.abort(), 30_000);
+          try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+              modelName
+            )}:generateContent?key=${encodeURIComponent(customApiKey)}`;
+            const genConfig: Record<string, unknown> = {
+              responseMimeType: 'application/json',
+            };
+            if (/^gemini-2\.5-flash/i.test(modelName)) {
+              genConfig.thinkingConfig = { thinkingBudget: 0 };
+            }
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              signal: perModelController.signal,
+              body: JSON.stringify({
+                system_instruction: { parts: [{ text: systemText }] },
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { inline_data: { mime_type: targetMime, data: targetBase64 } },
+                      { text: promptText },
+                    ],
+                  },
+                ],
+                generationConfig: genConfig,
+              }),
+            });
+            const payload = (await res.json().catch(() => null)) as {
+              candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+              error?: { message?: string };
+            } | null;
+            if (!res.ok) {
+              lastMsg = payload?.error?.message || `HTTP ${res.status}`;
+              if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(lastMsg)) {
+                throw new Error('Gemini API Key di Setelan tidak valid atau tidak memiliki izin.');
+              }
+              continue;
+            }
+            const textOut =
+              payload?.candidates?.[0]?.content?.parts
+                ?.map((p) => p.text || '')
+                .join('')
+                .trim() || '';
+            const parsed = parseRiskAudioAnalysis(textOut);
+            if (parsed) return parsed;
+          } catch (modelErr) {
+            if (controller.signal.aborted) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            if (modelErr instanceof Error && modelErr.message.includes('API Key')) {
+              throw modelErr;
+            }
+            lastMsg = modelErr instanceof Error ? modelErr.message : lastMsg;
+            continue;
+          } finally {
+            window.clearTimeout(perModelTimer);
+            controller.signal.removeEventListener('abort', onParentAbort);
+          }
         }
         throw new Error(lastMsg);
       };
@@ -789,7 +816,8 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             response.status === 405 ||
             response.status === 413 ||
             response.status === 501 ||
-            response.status === 503)
+            response.status === 503 ||
+            response.status === 504)
         ) {
           const origBase64 =
             prepared.wasCompressed ? await blobToBase64(blob) : uploadBase64;
@@ -823,7 +851,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setAudioError(
-          'Waktu analisa audio habis (lebih dari 50 detik). Periksa koneksi internet atau coba rekam lebih singkat.'
+          'Waktu analisa audio habis (lebih dari 90 detik). Periksa kestabilan internet atau coba rekam audio yang lebih singkat.'
         );
       } else {
         const msg = err instanceof Error ? err.message : 'Gagal menghubungi layanan analisa audio AI.';
