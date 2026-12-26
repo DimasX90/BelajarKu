@@ -434,11 +434,13 @@ app.post('/api/ai/risk-audio', async (req, res) => {
       mimeType,
       contextName,
       contextType,
+      customApiKey,
     }: {
       audioBase64?: string;
       mimeType?: string;
       contextName?: string;
       contextType?: 'habit' | 'goal';
+      customApiKey?: string;
     } = req.body ?? {};
 
     if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
@@ -454,22 +456,28 @@ app.post('/api/ai/risk-audio', async (req, res) => {
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY || '';
+    const trimmedCustomKey = typeof customApiKey === 'string' ? customApiKey.trim() : '';
+    const apiKey = trimmedCustomKey || (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
       res.status(503).json({
-        error: 'Kunci Gemini AI di server belum tersedia. Periksa pengaturan Secrets terlebih dahulu.',
+        error:
+          'Kunci Gemini AI belum tersedia. Isi Gemini API Key di tab Setelan aplikasi, atau tambahkan GEMINI_API_KEY di Environment Variables Vercel lalu Redeploy.',
       });
       return;
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    const ai = new GoogleGenAI(
+      trimmedCustomKey
+        ? { apiKey }
+        : {
+            apiKey,
+            httpOptions: {
+              headers: {
+                'User-Agent': 'aistudio-build',
+              },
+            },
+          }
+    );
 
     const cleanMime = sanitizeRiskAudioMime(mimeType);
     const safeContextName =

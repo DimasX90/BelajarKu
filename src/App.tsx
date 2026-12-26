@@ -1627,6 +1627,7 @@ export default function App() {
                   habits={habits}
                   goals={goals}
                   riskLogs={riskLogs}
+                  geminiApiKey={aiSettings.geminiApiKey}
                   onToggleDate={handleToggleHabitDate}
                   onToggleSlot={handleToggleHabitSlot}
                   onStepCount={handleStepHabitCount}

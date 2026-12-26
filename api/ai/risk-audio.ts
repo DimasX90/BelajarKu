@@ -200,6 +200,7 @@ export default async function handler(req: VercelReq, res: ServerResponse): Prom
     const mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
     const contextName = typeof body.contextName === 'string' ? body.contextName : '';
     const contextType = body.contextType === 'goal' ? 'goal' : 'habit';
+    const trimmedCustomKey = typeof body.customApiKey === 'string' ? body.customApiKey.trim() : '';
 
     if (!audioBase64) {
       sendJson(res, 400, { error: 'Data audio tidak boleh kosong.' });
@@ -213,17 +214,19 @@ export default async function handler(req: VercelReq, res: ServerResponse): Prom
       return;
     }
 
-    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    const apiKey = trimmedCustomKey || (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
       sendJson(res, 503, {
-        error: 'Kunci Gemini AI di server belum tersedia. Periksa pengaturan Environment Variables terlebih dahulu.',
+        error:
+          'Kunci Gemini AI belum tersedia. Isi Gemini API Key di tab Setelan aplikasi, atau tambahkan GEMINI_API_KEY di Environment Variables Vercel lalu Redeploy.',
       });
       return;
     }
 
     const isVercel = Boolean(process.env.VERCEL);
+    const preferPublicModels = isVercel || Boolean(trimmedCustomKey);
     const ai = new GoogleGenAI(
-      isVercel
+      preferPublicModels
         ? { apiKey }
         : {
             apiKey,

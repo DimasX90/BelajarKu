@@ -56,6 +56,7 @@ import {
   formatRecordingSeconds,
   inferAudioMimeFromFile,
   normalizeAudioMimeType,
+  parseRiskAudioAnalysis,
   type RiskAudioAnalysis,
 } from '../utils/riskAudioLogic';
 
@@ -100,6 +101,7 @@ interface HabitRiskViewProps {
   onClearAllLogs: () => void;
   onGoToHabits: () => void;
   onGoToGoals: () => void;
+  geminiApiKey?: string;
 }
 
 const CATEGORY_STYLE: Record<
@@ -193,6 +195,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   onClearAllLogs,
   onGoToHabits,
   onGoToGoals,
+  geminiApiKey,
 }) => {
   const [sourceMode, setSourceMode] = useState<'habit' | 'goal'>(() =>
     initialGoalId ? 'goal' : initialHabitId ? 'habit' : habits.length > 0 ? 'habit' : 'goal'
@@ -672,6 +675,66 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     try {
       const audioBase64 = await blobToBase64(blob);
       const mimeType = normalizeAudioMimeType(rawMime || blob.type);
+      const customApiKey = geminiApiKey?.trim() || '';
+
+      const runDirectBrowserFallback = async (): Promise<RiskAudioAnalysis> => {
+        const contextLabel = sourceMode === 'goal' ? 'Tujuan' : 'Kebiasaan';
+        const safeContextName = activeSourceName.trim() || 'Aktivitas / Kebiasaan pengguna';
+        const systemText = `Anda adalah analis risiko perilaku & keselamatan pribadi berbasis FMEA (RPN = S × O × D + AP) yang ramah, objektif, dan berbahasa Indonesia natural.
+Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat.
+Transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–10:
+- S (Keparahan/Dampak): 1 = tidak terasa, 5 = sedang, 10 = fatal/maksimal.
+- O (Kemungkinan terjadi): 1 = hampir tidak pernah, 5 = kadang-kadang, 10 = hampir pasti.
+- D (Kesulitan deteksi): 1 = pasti langsung sadar, 5 = sedang, 10 = sama sekali tidak sadar.
+Jika audio hening atau tidak terdengar ucapan jelas, jangan mengarang — isi transcript dengan "Tidak terdengar ucapan yang jelas."
+Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10), occurrence (integer 1-10), detection (integer 1-10), severityReason, occurrenceReason, detectionReason, summary, failureReasons, successReasons, recommendation.`;
+        const promptText = `Konteks ${contextLabel}: "${safeContextName}". Transkripsikan dan analisa risiko dari rekaman audio ini.`;
+        const models = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash'];
+        let lastMsg = 'AI gagal menganalisa rekaman audio.';
+        for (const modelName of models) {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+            modelName
+          )}:generateContent?key=${encodeURIComponent(customApiKey)}`;
+          const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: systemText }] },
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { inline_data: { mime_type: mimeType, data: audioBase64 } },
+                    { text: promptText },
+                  ],
+                },
+              ],
+              generationConfig: { responseMimeType: 'application/json' },
+            }),
+          });
+          const payload = (await res.json().catch(() => null)) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            error?: { message?: string };
+          } | null;
+          if (!res.ok) {
+            lastMsg = payload?.error?.message || `HTTP ${res.status}`;
+            if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(lastMsg)) {
+              throw new Error('Gemini API Key di Setelan tidak valid atau tidak memiliki izin.');
+            }
+            continue;
+          }
+          const textOut =
+            payload?.candidates?.[0]?.content?.parts
+              ?.map((p) => p.text || '')
+              .join('')
+              .trim() || '';
+          const parsed = parseRiskAudioAnalysis(textOut);
+          if (parsed) return parsed;
+        }
+        throw new Error(lastMsg);
+      };
+
       const response = await fetch('/api/ai/risk-audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -681,6 +744,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
           mimeType,
           contextName: activeSourceName,
           contextType: sourceMode,
+          customApiKey: customApiKey || undefined,
         }),
       });
       const rawText = await response.text();
@@ -693,12 +757,23 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
         }
       }
       if (!response.ok || !data.analysis) {
+        if (
+          customApiKey &&
+          (response.status === 404 ||
+            response.status === 405 ||
+            response.status === 501 ||
+            response.status === 503)
+        ) {
+          const directAnalysis = await runDirectBrowserFallback();
+          setAudioAnalysis(directAnalysis);
+          return;
+        }
         if (data.error) {
           throw new Error(data.error);
         }
         if (response.status === 404) {
           throw new Error(
-            'Layanan analisa audio belum tersedia di server ini (HTTP 404). Pastikan versi terbaru sudah aktif.'
+            'Layanan analisa audio belum tersedia di server ini (HTTP 404). Pastikan versi terbaru sudah aktif atau isi Gemini API Key di tab Setelan.'
           );
         }
         if (response.status === 413) {

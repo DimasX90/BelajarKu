@@ -124,6 +124,7 @@ interface HabitsViewProps {
   onClearTempRiskEventsForDate?: (dateKey: string) => void;
   onStartPomodoroForHabit: (habit: HabitItem) => void;
   onNotify?: (title: string, message: string, variant?: 'success' | 'info' | 'warning') => void;
+  geminiApiKey?: string;
 }
 
 const PASTEL_ICON_BG: Record<HabitColor, string> = {
@@ -346,6 +347,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   onClearTempRiskEventsForDate,
   onStartPomodoroForHabit,
   onNotify,
+  geminiApiKey,
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<'habits' | 'goals' | 'risk'>('habits');
   const [boostNowMs, setBoostNowMs] = useState(() => Date.now());
@@ -731,6 +733,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           onClearAllLogs={onClearAllRiskLogs}
           onGoToHabits={() => setActiveSubTab('habits')}
           onGoToGoals={() => setActiveSubTab('goals')}
+          geminiApiKey={geminiApiKey}
         />
       ) : (
         <>
