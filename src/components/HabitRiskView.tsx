@@ -240,12 +240,14 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   // Educational disclosure
   const [showFormulaInfo, setShowFormulaInfo] = useState(false);
 
-  // Audio AI Risk Analysis
+  // Audio AI Risk Analysis (supports up to 4 audio clips combined)
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [isAnalyzingAudio, setIsAnalyzingAudio] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
-  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [audioClips, setAudioClips] = useState<
+    Array<{ id: string; name: string; blob: Blob; mimeType: string; previewUrl: string }>
+  >([]);
   const [audioAnalysis, setAudioAnalysis] = useState<RiskAudioAnalysis | null>(null);
   const [audioAppliedMsg, setAudioAppliedMsg] = useState<string | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -254,7 +256,9 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   const recordTimerRef = useRef<number | null>(null);
   const cancelRecordingFlagRef = useRef(false);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
-  const audioPreviewUrlRef = useRef<string | null>(null);
+  const audioClipsRef = useRef<
+    Array<{ id: string; name: string; blob: Blob; mimeType: string; previewUrl: string }>
+  >([]);
 
   // Logs filter & inline edit (pure S, O, D)
   const [logScope, setLogScope] = useState<'selected' | 'all'>('all');
@@ -283,8 +287,8 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   }, [tempRiskBoost]);
 
   useEffect(() => {
-    audioPreviewUrlRef.current = audioPreviewUrl;
-  }, [audioPreviewUrl]);
+    audioClipsRef.current = audioClips;
+  }, [audioClips]);
 
   useEffect(() => {
     if (!audioAppliedMsg) return;
@@ -308,9 +312,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       if (mediaStreamRef.current) {
         mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       }
-      if (audioPreviewUrlRef.current) {
-        URL.revokeObjectURL(audioPreviewUrlRef.current);
-      }
+      audioClipsRef.current.forEach((clip) => URL.revokeObjectURL(clip.previewUrl));
     };
   }, []);
 
@@ -649,56 +651,121 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     }
   };
 
-  const setNewAudioPreview = (blob: Blob | null) => {
-    setAudioPreviewUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return blob ? URL.createObjectURL(blob) : null;
-    });
-  };
+  const MAX_AUDIO_CLIPS = 4;
 
-  const analyzeAudioBlob = async (blob: Blob, rawMime?: string) => {
-    setAudioError(null);
-    setAudioAppliedMsg(null);
+  const appendAudioClip = (blob: Blob, name: string, rawMime?: string): boolean => {
     if (blob.size === 0) {
       setAudioError('Rekaman audio kosong. Coba rekam ulang dan bicara lebih dekat ke mikrofon.');
+      return false;
+    }
+    if (audioClipsRef.current.length >= MAX_AUDIO_CLIPS) {
+      setAudioError(`Maksimal ${MAX_AUDIO_CLIPS} file audio dalam satu kali analisa.`);
+      return false;
+    }
+    const mimeType = normalizeAudioMimeType(rawMime || blob.type);
+    const previewUrl = URL.createObjectURL(blob);
+    const clip = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name,
+      blob,
+      mimeType,
+      previewUrl,
+    };
+    setAudioClips((prev) => [...prev, clip]);
+    setAudioAnalysis(null);
+    setAudioAppliedMsg(null);
+    setAudioError(null);
+    return true;
+  };
+
+  const removeAudioClip = (clipId: string) => {
+    setAudioClips((prev) => {
+      const target = prev.find((c) => c.id === clipId);
+      if (target) URL.revokeObjectURL(target.previewUrl);
+      return prev.filter((c) => c.id !== clipId);
+    });
+    setAudioError(null);
+  };
+
+  const analyzeAudioClips = async (
+    targetClips: Array<{ id: string; name: string; blob: Blob; mimeType: string; previewUrl: string }>
+  ) => {
+    setAudioError(null);
+    setAudioAppliedMsg(null);
+    if (targetClips.length === 0) {
+      setAudioError('Tambahkan minimal 1 rekaman atau file audio terlebih dahulu.');
       return;
     }
     const customApiKey = geminiApiKey?.trim() || '';
+    const totalBytes = targetClips.reduce((acc, c) => acc + c.blob.size, 0);
     const maxBytes = customApiKey ? 15 * 1024 * 1024 : 9 * 1024 * 1024;
     const maxMbLabel = customApiKey ? '15 MB' : '9 MB';
-    if (blob.size > maxBytes) {
-      const sizeMb = (blob.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+    if (totalBytes > maxBytes) {
+      const sizeMb = (totalBytes / (1024 * 1024)).toFixed(1).replace('.', ',');
       setAudioError(
-        `Ukuran audio terlalu besar (${sizeMb} MB, maks. ${maxMbLabel}). Coba rekam lebih singkat atau kompres audionya.`
+        `Total ukuran audio terlalu besar (${sizeMb} MB, maks. ${maxMbLabel}). Hapus sebagian klip atau kompres audionya.`
       );
       return;
     }
 
-    setNewAudioPreview(blob);
     setIsAnalyzingAudio(true);
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 90_000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 120_000);
     const VERCEL_SAFE_RAW_BYTES = 3_100_000;
     try {
-      const originalMime = normalizeAudioMimeType(rawMime || blob.type);
-      const originalSizeMb = (blob.size / (1024 * 1024)).toFixed(1).replace('.', ',');
+      const totalSizeMb = (totalBytes / (1024 * 1024)).toFixed(1).replace('.', ',');
+
+      const encodeClips = async (
+        items: Array<{ name: string; blob: Blob; mimeType: string }>
+      ) =>
+        Promise.all(
+          items.map(async (item) => ({
+            name: item.name,
+            mimeType: item.mimeType,
+            audioBase64: await blobToBase64(item.blob),
+          }))
+        );
 
       const runDirectBrowserFallback = async (
-        targetBase64: string,
-        targetMime: string
+        encodedClips: Array<{ name: string; mimeType: string; audioBase64: string }>
       ): Promise<RiskAudioAnalysis> => {
         const contextLabel = sourceMode === 'goal' ? 'Tujuan' : 'Kebiasaan';
         const safeContextName = activeSourceName.trim() || 'Aktivitas / Kebiasaan pengguna';
+        const multiNote =
+          encodedClips.length > 1
+            ? `Pengguna mengirim ${encodedClips.length} file audio berurutan. Dengarkan SEMUA audio, gabungkan menjadi satu analisa risiko FMEA yang utuh, dan pisahkan transkrip dengan label "Audio 1:", "Audio 2:", dst.`
+            : '';
         const systemText = `Anda adalah analis risiko perilaku & keselamatan pribadi berbasis FMEA (RPN = S × O × D + AP) yang ramah, objektif, dan berbahasa Indonesia natural.
-Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat.
+Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat. ${multiNote}
 Transkripsikan ucapan pengguna secara rapi dan ringkas (tanpa mengulang kata-kata jeda), lalu berikan penilaian skala 1–10:
 - S (Keparahan/Dampak): 1 = tidak terasa, 5 = sedang, 10 = fatal/maksimal.
 - O (Kemungkinan terjadi): 1 = hampir tidak pernah, 5 = kadang-kadang, 10 = hampir pasti.
 - D (Kesulitan deteksi): 1 = pasti langsung sadar, 5 = sedang, 10 = sama sekali tidak sadar.
 Jika audio hening atau tidak terdengar ucapan jelas, jangan mengarang — isi transcript dengan "Tidak terdengar ucapan yang jelas."
 Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10), occurrence (integer 1-10), detection (integer 1-10), severityReason, occurrenceReason, detectionReason, summary, failureReasons, successReasons, recommendation.`;
-        const promptText = `Konteks ${contextLabel}: "${safeContextName}". Transkripsikan dan analisa risiko dari rekaman audio ini.`;
-        const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+        const promptText = `Konteks ${contextLabel}: "${safeContextName}". Transkripsikan dan analisa risiko gabungan dari ${
+          encodedClips.length > 1 ? `semua ${encodedClips.length} rekaman audio ini` : 'rekaman audio ini'
+        }.`;
+        const parts: Array<
+          { text: string } | { inline_data: { mime_type: string; data: string } }
+        > = [];
+        encodedClips.forEach((clip, idx) => {
+          if (encodedClips.length > 1) {
+            parts.push({ text: `[Audio ${idx + 1}: ${clip.name}]` });
+          }
+          parts.push({
+            inline_data: { mime_type: clip.mimeType, data: clip.audioBase64 },
+          });
+        });
+        parts.push({ text: promptText });
+
+        const models = [
+          'gemini-4-hydrogen',
+          'gemini-3.5-flash-lite',
+          'gemini-3.8-flash',
+          'gemini-2.5-flash-lite',
+          'gemini-2.5-flash',
+        ];
         let lastMsg = 'AI gagal menganalisa rekaman audio.';
         for (const modelName of models) {
           const perModelController = new AbortController();
@@ -707,7 +774,10 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             throw new DOMException('Aborted', 'AbortError');
           }
           controller.signal.addEventListener('abort', onParentAbort, { once: true });
-          const perModelTimer = window.setTimeout(() => perModelController.abort(), 30_000);
+          const perModelTimer = window.setTimeout(
+            () => perModelController.abort(),
+            modelName === 'gemini-4-hydrogen' ? 45_000 : 25_000
+          );
           try {
             const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
               modelName
@@ -717,6 +787,10 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             };
             if (/^gemini-2\.5-flash/i.test(modelName)) {
               genConfig.thinkingConfig = { thinkingBudget: 0 };
+            } else if (modelName === 'gemini-3.5-flash-lite') {
+              genConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+            } else if (modelName === 'gemini-3.8-flash' || modelName === 'gemini-4-hydrogen') {
+              genConfig.thinkingConfig = { thinkingLevel: 'LOW' };
             }
             const res = await fetch(url, {
               method: 'POST',
@@ -724,15 +798,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
               signal: perModelController.signal,
               body: JSON.stringify({
                 system_instruction: { parts: [{ text: systemText }] },
-                contents: [
-                  {
-                    role: 'user',
-                    parts: [
-                      { inline_data: { mime_type: targetMime, data: targetBase64 } },
-                      { text: promptText },
-                    ],
-                  },
-                ],
+                contents: [{ role: 'user', parts }],
                 generationConfig: genConfig,
               }),
             });
@@ -742,7 +808,11 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             } | null;
             if (!res.ok) {
               lastMsg = payload?.error?.message || `HTTP ${res.status}`;
-              if (res.status === 401 || res.status === 403 || /API_KEY_INVALID|API key not valid/i.test(lastMsg)) {
+              if (
+                res.status === 401 ||
+                res.status === 403 ||
+                /API_KEY_INVALID|API key not valid/i.test(lastMsg)
+              ) {
                 throw new Error('Gemini API Key di Setelan tidak valid atau tidak memiliki izin.');
               }
               continue;
@@ -771,30 +841,39 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         throw new Error(lastMsg);
       };
 
-      // If file exceeds Vercel's ~4.5 MB body cap and user already has a Gemini API key in Setelan,
+      // If total exceeds Vercel's ~4.5 MB body cap and user already has a Gemini API key in Setelan,
       // send directly to Gemini REST API (supports up to ~15 MB inline audio with zero quality loss).
-      if (customApiKey && blob.size > VERCEL_SAFE_RAW_BYTES) {
-        const directBase64 = await blobToBase64(blob);
-        const directAnalysis = await runDirectBrowserFallback(directBase64, originalMime);
+      if (customApiKey && totalBytes > VERCEL_SAFE_RAW_BYTES) {
+        const directClips = await encodeClips(targetClips);
+        const directAnalysis = await runDirectBrowserFallback(directClips);
         setAudioAnalysis(directAnalysis);
         return;
       }
 
-      // Otherwise automatically compress oversized audio in-browser before uploading to the server.
-      const prepared =
-        blob.size > VERCEL_SAFE_RAW_BYTES
-          ? await compressAudioBlobIfNeeded(blob, VERCEL_SAFE_RAW_BYTES, 8000)
-          : { blob, mimeType: originalMime, wasCompressed: false };
-      const uploadBase64 = await blobToBase64(prepared.blob);
-      const uploadMime = prepared.mimeType;
+      // Otherwise automatically compress oversized clips proportionally before uploading.
+      const perClipTarget = Math.max(
+        600_000,
+        Math.floor(VERCEL_SAFE_RAW_BYTES / targetClips.length)
+      );
+      let anyCompressed = false;
+      const preparedClips = await Promise.all(
+        targetClips.map(async (clip) => {
+          if (totalBytes <= VERCEL_SAFE_RAW_BYTES || clip.blob.size <= perClipTarget) {
+            return { name: clip.name, blob: clip.blob, mimeType: clip.mimeType };
+          }
+          const comp = await compressAudioBlobIfNeeded(clip.blob, perClipTarget, 8000);
+          if (comp.wasCompressed) anyCompressed = true;
+          return { name: clip.name, blob: comp.blob, mimeType: comp.mimeType };
+        })
+      );
+      const encodedUploadClips = await encodeClips(preparedClips);
 
       const response = await fetch('/api/ai/risk-audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          audioBase64: uploadBase64,
-          mimeType: uploadMime,
+          audioClips: encodedUploadClips,
           contextName: activeSourceName,
           contextType: sourceMode,
           customApiKey: customApiKey || undefined,
@@ -819,9 +898,10 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             response.status === 503 ||
             response.status === 504)
         ) {
-          const origBase64 =
-            prepared.wasCompressed ? await blobToBase64(blob) : uploadBase64;
-          const directAnalysis = await runDirectBrowserFallback(origBase64, originalMime);
+          const fallbackClips = anyCompressed
+            ? await encodeClips(targetClips)
+            : encodedUploadClips;
+          const directAnalysis = await runDirectBrowserFallback(fallbackClips);
           setAudioAnalysis(directAnalysis);
           return;
         }
@@ -835,12 +915,12 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         }
         if (response.status === 413) {
           throw new Error(
-            `Ukuran audio (${originalSizeMb} MB) melebihi batas kirim server (HTTP 413, maks. ~3,1 MB). Rekam lebih singkat (±2 menit) atau isi Gemini API Key di tab Setelan agar file hingga 15 MB bisa dikirim langsung.`
+            `Total ukuran audio (${totalSizeMb} MB) melebihi batas kirim server (HTTP 413, maks. ~3,1 MB). Kirim lebih sedikit atau isi Gemini API Key di tab Setelan agar file hingga 15 MB bisa dikirim langsung.`
           );
         }
         if (response.status === 504 || response.status === 408) {
           throw new Error(
-            `Waktu proses habis (HTTP ${response.status}). Coba rekam audio yang lebih singkat lalu ulangi.`
+            `Waktu proses habis (HTTP ${response.status}). Coba kirim rekaman yang lebih singkat lalu ulangi.`
           );
         }
         throw new Error(
@@ -851,7 +931,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setAudioError(
-          'Waktu analisa audio habis (lebih dari 90 detik). Periksa kestabilan internet atau coba rekam audio yang lebih singkat.'
+          'Waktu analisa audio habis (lebih dari 120 detik). Periksa kestabilan internet atau coba kirim audio yang lebih singkat.'
         );
       } else {
         const msg = err instanceof Error ? err.message : 'Gagal menghubungi layanan analisa audio AI.';
@@ -919,7 +999,8 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         }
         const blob = new Blob(audioChunksRef.current, { type: normalizeAudioMimeType(mime) });
         audioChunksRef.current = [];
-        void analyzeAudioBlob(blob, mime);
+        const clipNumber = audioClipsRef.current.length + 1;
+        appendAudioClip(blob, `Rekaman ${clipNumber}`, mime);
       };
 
       recorder.onerror = () => {
@@ -976,17 +1057,54 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
   };
 
   const handleAudioFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
     e.target.value = '';
-    if (!file) return;
-    const inferredMime = inferAudioMimeFromFile(file);
-    if (!inferredMime) {
-      setAudioError(
-        `Format file "${file.name}" belum didukung. Pilih file audio seperti .mp3, .m4a, .aac, .wav, .ogg, .webm, .amr, atau .3gp.`
-      );
+
+    const remaining = MAX_AUDIO_CLIPS - audioClipsRef.current.length;
+    if (remaining <= 0) {
+      setAudioError(`Maksimal ${MAX_AUDIO_CLIPS} file audio. Hapus salah satu untuk menambah baru.`);
       return;
     }
-    void analyzeAudioBlob(file, inferredMime);
+
+    const accepted: Array<{ id: string; name: string; blob: Blob; mimeType: string; previewUrl: string }> = [];
+    const rejectedNames: string[] = [];
+
+    for (const file of files.slice(0, remaining)) {
+      const inferredMime = inferAudioMimeFromFile(file);
+      if (!inferredMime) {
+        rejectedNames.push(file.name);
+        continue;
+      }
+      if (file.size === 0) {
+        rejectedNames.push(file.name);
+        continue;
+      }
+      accepted.push({
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: file.name,
+        blob: file,
+        mimeType: inferredMime,
+        previewUrl: URL.createObjectURL(file),
+      });
+    }
+
+    if (accepted.length > 0) {
+      setAudioClips((prev) => [...prev, ...accepted]);
+      setAudioAnalysis(null);
+      setAudioAppliedMsg(null);
+    }
+
+    if (rejectedNames.length > 0) {
+      setAudioError(
+        `Format file belum didukung atau kosong: ${rejectedNames.join(', ')}. Pilih .mp3, .m4a, .aac, .wav, .ogg, .webm, .amr, atau .3gp.`
+      );
+    } else if (files.length > remaining) {
+      setAudioError(`Hanya ${remaining} file pertama yang ditambahkan (maks. ${MAX_AUDIO_CLIPS} audio).`);
+    } else {
+      setAudioError(null);
+    }
   };
 
   const applyAudioAnalysisToEvaluation = () => {
@@ -1009,7 +1127,10 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
     setAudioAnalysis(null);
     setAudioError(null);
     setAudioAppliedMsg(null);
-    setNewAudioPreview(null);
+    setAudioClips((prev) => {
+      prev.forEach((c) => URL.revokeObjectURL(c.previewUrl));
+      return [];
+    });
   };
 
   const handleExportCSV = () => {
@@ -1400,11 +1521,11 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                 </p>
               </div>
             </div>
-            {(audioAnalysis || audioPreviewUrl) && !isRecordingAudio && !isAnalyzingAudio && (
+            {(audioAnalysis || audioClips.length > 0) && !isRecordingAudio && !isAnalyzingAudio && (
               <button
                 type="button"
                 onClick={clearAudioAnalysis}
-                aria-label="Hapus hasil analisa suara"
+                aria-label="Hapus semua audio dan hasil analisa"
                 className="p-1 rounded-lg text-[#6B7280] hover:bg-[#EAECEF] dark:hover:bg-[#26282C] cursor-pointer shrink-0"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1415,6 +1536,7 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
           <input
             ref={audioFileInputRef}
             type="file"
+            multiple
             accept="audio/*,.mp3,.wav,.m4a,.mp4,.aac,.ogg,.opus,.webm,.flac,.3gp,.amr"
             onChange={handleAudioFileSelected}
             className="hidden"
@@ -1443,33 +1565,41 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold cursor-pointer hover:bg-[#c84231]"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  <span>Berhenti &amp; Analisa</span>
+                  <span>Selesai Rekam</span>
                 </button>
               </div>
             </div>
           ) : isAnalyzingAudio ? (
             <div className="flex items-center gap-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] px-3 py-2.5 text-xs text-[#374151] dark:text-[#D1D5DB]">
               <Loader2 className="w-4 h-4 text-[#DE4C3A] animate-spin shrink-0" />
-              <span>AI sedang mendengarkan &amp; menganalisa keluhanmu…</span>
+              <span>
+                AI sedang mendengarkan &amp; menganalisa{' '}
+                {audioClips.length > 1 ? `${audioClips.length} audio` : 'keluhanmu'}…
+              </span>
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={startAudioRecording}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DE4C3A] hover:bg-[#c84231] text-white text-xs font-semibold cursor-pointer transition-colors"
+                disabled={audioClips.length >= MAX_AUDIO_CLIPS}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DE4C3A] hover:bg-[#c84231] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold cursor-pointer transition-colors"
               >
                 <Mic className="w-3.5 h-3.5" />
-                <span>{audioAnalysis ? 'Rekam Ulang' : 'Rekam Suara'}</span>
+                <span>{audioClips.length > 0 ? 'Tambah Rekaman' : 'Rekam Suara'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => audioFileInputRef.current?.click()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[#374151] dark:text-[#D1D5DB] hover:bg-[#F3F4F6] dark:hover:bg-[#26282C] text-xs font-medium cursor-pointer transition-colors"
+                disabled={audioClips.length >= MAX_AUDIO_CLIPS}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[#374151] dark:text-[#D1D5DB] hover:bg-[#F3F4F6] dark:hover:bg-[#26282C] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium cursor-pointer transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Unggah Audio</span>
+                <span>{audioClips.length > 0 ? 'Tambah Audio' : 'Unggah Audio'}</span>
               </button>
+              <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">
+                Maks. {MAX_AUDIO_CLIPS} audio sekaligus
+              </span>
             </div>
           )}
 
@@ -1487,8 +1617,65 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
             </div>
           )}
 
-          {audioPreviewUrl && !isRecordingAudio && (
-            <audio controls src={audioPreviewUrl} className="w-full h-9" />
+          {audioClips.length > 0 && !isRecordingAudio && (
+            <div className="space-y-2">
+              {audioClips.map((clip, idx) => {
+                const sizeMb = (clip.blob.size / (1024 * 1024)).toFixed(2).replace('.', ',');
+                return (
+                  <div
+                    key={clip.id}
+                    className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] p-2.5 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                        Audio {idx + 1} · {clip.name}{' '}
+                        <span className="text-[#6B7280] dark:text-[#9CA3AF] font-normal tabular-nums">
+                          ({sizeMb} MB)
+                        </span>
+                      </span>
+                      {!isAnalyzingAudio && (
+                        <button
+                          type="button"
+                          onClick={() => removeAudioClip(clip.id)}
+                          aria-label={`Hapus Audio ${idx + 1}`}
+                          className="p-1 rounded-md text-[#6B7280] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <audio controls src={clip.previewUrl} className="w-full h-9" />
+                  </div>
+                );
+              })}
+
+              {!isAnalyzingAudio && !audioAnalysis && (
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                    {audioClips.length} file ·{' '}
+                    {(
+                      audioClips.reduce((acc, c) => acc + c.blob.size, 0) /
+                      (1024 * 1024)
+                    )
+                      .toFixed(2)
+                      .replace('.', ',')}{' '}
+                    MB total
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void analyzeAudioClips(audioClips)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#1F2329] dark:bg-[#DE4C3A] hover:opacity-90 text-white text-xs font-semibold cursor-pointer transition-opacity"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>
+                      {audioClips.length > 1
+                        ? `Analisa ${audioClips.length} Audio`
+                        : 'Analisa Audio'}
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {audioAnalysis && !isRecordingAudio && !isAnalyzingAudio && (() => {

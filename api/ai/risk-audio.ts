@@ -5,16 +5,21 @@ export const config = {
   maxDuration: 60,
 };
 
-const AISTUDIO_INTERACTION_MODELS = [
-  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const },
-  { model: 'gemini-helium', thinkingLevel: 'minimal' as const },
-  { model: 'gemini-4-hydrogen', thinkingLevel: 'low' as const },
+const MAX_AUDIO_CLIPS = 4;
+
+const INTERACTION_MODELS = [
+  { model: 'gemini-4-hydrogen', thinkingLevel: 'low' as const, timeoutMs: 42_000 },
+  { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const, timeoutMs: 18_000 },
+  { model: 'gemini-3.8-flash', thinkingLevel: 'low' as const, timeoutMs: 22_000 },
+  { model: 'gemini-helium', thinkingLevel: 'minimal' as const, timeoutMs: 22_000 },
 ] as const;
 
-const PUBLIC_AUDIO_MODELS = [
+const GENERATE_CONTENT_FALLBACK_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-3.8-flash',
   'gemini-2.5-flash-lite',
   'gemini-2.5-flash',
-  'gemini-2.0-flash',
 ] as const;
 
 const RISK_AUDIO_SCHEMA = {
@@ -22,7 +27,8 @@ const RISK_AUDIO_SCHEMA = {
   properties: {
     transcript: {
       type: 'string',
-      description: 'Transkrip rapi dari ucapan pengguna dalam Bahasa Indonesia.',
+      description:
+        'Transkrip rapi dari ucapan pengguna dalam Bahasa Indonesia. Jika ada lebih dari 1 audio, pisahkan dengan label Audio 1:, Audio 2:, dst.',
     },
     severity: {
       type: 'integer',
@@ -51,7 +57,7 @@ const RISK_AUDIO_SCHEMA = {
     },
     summary: {
       type: 'string',
-      description: 'Ringkasan analisa risiko dari keluhan & pengalaman pengguna (1-2 kalimat).',
+      description: 'Ringkasan analisa risiko gabungan dari seluruh rekaman audio pengguna (1-3 kalimat).',
     },
     failureReasons: {
       type: 'string',
@@ -139,7 +145,9 @@ function formatRiskAudioPayload(parsed: Record<string, unknown>) {
   };
 }
 
-function getThinkingConfigForModel(modelName: string): { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } | undefined {
+function getThinkingConfigForModel(
+  modelName: string
+): { thinkingLevel?: ThinkingLevel; thinkingBudget?: number } | undefined {
   if (/^gemini-2\.5-flash/i.test(modelName)) {
     return { thinkingBudget: 0 };
   }
@@ -162,6 +170,52 @@ function isFatalKeyError(msg: string): boolean {
 
 function isQuotaError(msg: string): boolean {
   return msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`Timeout pada ${label}`)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+interface NormalizedClip {
+  audioBase64: string;
+  mimeType: string;
+  name: string;
+}
+
+function parseIncomingClips(body: Record<string, unknown>): NormalizedClip[] {
+  const clips: NormalizedClip[] = [];
+  if (Array.isArray(body.audioClips)) {
+    for (let i = 0; i < body.audioClips.length; i++) {
+      const raw = body.audioClips[i] as Record<string, unknown> | null;
+      const b64 = typeof raw?.audioBase64 === 'string' ? raw.audioBase64.trim() : '';
+      if (!b64) continue;
+      const rawName = typeof raw?.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 80) : `Audio ${i + 1}`;
+      clips.push({
+        audioBase64: b64,
+        mimeType: sanitizeRiskAudioMime(typeof raw?.mimeType === 'string' ? raw.mimeType : ''),
+        name: rawName,
+      });
+    }
+  } else if (typeof body.audioBase64 === 'string' && body.audioBase64.trim()) {
+    clips.push({
+      audioBase64: body.audioBase64.trim(),
+      mimeType: sanitizeRiskAudioMime(typeof body.mimeType === 'string' ? body.mimeType : ''),
+      name: 'Audio 1',
+    });
+  }
+  return clips;
 }
 
 interface VercelReq extends IncomingMessage {
@@ -202,20 +256,27 @@ export default async function handler(req: VercelReq, res: ServerResponse): Prom
 
   try {
     const body = await readJsonBody(req);
-    const audioBase64 = typeof body.audioBase64 === 'string' ? body.audioBase64.trim() : '';
-    const mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
+    const clips = parseIncomingClips(body);
     const contextName = typeof body.contextName === 'string' ? body.contextName : '';
     const contextType = body.contextType === 'goal' ? 'goal' : 'habit';
     const trimmedCustomKey = typeof body.customApiKey === 'string' ? body.customApiKey.trim() : '';
 
-    if (!audioBase64) {
+    if (clips.length === 0) {
       sendJson(res, 400, { error: 'Data audio tidak boleh kosong.' });
       return;
     }
 
-    if (audioBase64.length > 14_000_000) {
+    if (clips.length > MAX_AUDIO_CLIPS) {
+      sendJson(res, 400, {
+        error: `Maksimal ${MAX_AUDIO_CLIPS} file audio dalam satu kali analisa.`,
+      });
+      return;
+    }
+
+    const totalBase64Len = clips.reduce((acc, c) => acc + c.audioBase64.length, 0);
+    if (totalBase64Len > 18_000_000) {
       sendJson(res, 413, {
-        error: 'Ukuran rekaman audio terlalu besar. Coba rekam lebih singkat (maks. sekitar 3 menit).',
+        error: 'Total ukuran rekaman audio terlalu besar. Coba kirim lebih sedikit atau kompres audionya.',
       });
       return;
     }
@@ -244,15 +305,18 @@ export default async function handler(req: VercelReq, res: ServerResponse): Prom
           }
     );
 
-    const cleanMime = sanitizeRiskAudioMime(mimeType);
     const safeContextName = contextName.trim()
       ? contextName.trim().slice(0, 160)
       : 'Aktivitas / Kebiasaan pengguna';
     const contextLabel = contextType === 'goal' ? 'Tujuan' : 'Kebiasaan';
+    const multiNote =
+      clips.length > 1
+        ? `Pengguna mengirim ${clips.length} file audio berurutan. Dengarkan SEMUA audio, gabungkan keseluruhan cerita/keluhannya menjadi satu analisa risiko FMEA yang utuh, dan pisahkan transkrip dengan label "Audio 1:", "Audio 2:", dst.`
+        : '';
 
     const systemInstruction = `Anda adalah analis risiko perilaku & keselamatan pribadi berbasis FMEA (RPN = S × O × D + AP) yang ramah, objektif, dan berbahasa Indonesia natural.
-Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat (perhatikan kata-kata, situasi, frekuensi, kelelahan, serta nada urgensi).
-Lalu transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–10:
+Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat (perhatikan kata-kata, situasi, frekuensi, kelelahan, serta nada urgensi). ${multiNote}
+Lalu transkripsikan ucapan pengguna dengan rapi dan ringkas (tanpa mengulang kata-kata jeda) dan berikan penilaian skala 1–10:
 - S (Keparahan / Dampak jika terjadi): 1 = tidak terasa, 3 = ringan, 5 = sedang, 7 = berat, 9 = sangat berbahaya / merugikan besar, 10 = fatal/maksimal.
 - O (Kemungkinan terjadi): 1 = hampir tidak pernah, 3 = jarang, 5 = kadang-kadang, 7 = sering, 9 = sangat sering, 10 = hampir pasti setiap saat.
 - D (Kesulitan deteksi sebelum terdampak): 1 = pasti langsung sadar sejak awal, 3 = mudah disadari, 5 = sedang/kadang terlambat sadar, 7 = sulit disadari, 9 = hampir tak terlihat/spontan tanpa tanda, 10 = sama sekali tidak sadar sampai sudah terjadi.
@@ -260,61 +324,61 @@ Jika audio hening, hanya berisi noise, atau tidak terdengar ucapan yang jelas, J
 Kembalikan HANYA JSON valid dengan properti: transcript (string), severity (integer 1-10), occurrence (integer 1-10), detection (integer 1-10), severityReason (string), occurrenceReason (string), detectionReason (string), summary (string), failureReasons (string, pisahkan koma atau kosong), successReasons (string, pisahkan koma atau kosong), recommendation (string).`;
 
     const promptText = `Konteks ${contextLabel}: "${safeContextName}".
-Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
+Tolong transkripsikan ${clips.length > 1 ? `semua ${clips.length} rekaman audio ini secara berurutan` : 'rekaman audio ini'}, analisa risiko gabungan dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
 
-    const generateContentModels = preferPublicModels
-      ? [...PUBLIC_AUDIO_MODELS, 'gemini-3.5-flash-lite']
-      : ['gemini-3.5-flash-lite', ...PUBLIC_AUDIO_MODELS];
+    const interactionInput: Array<
+      | { type: 'audio'; mime_type: string; data: string }
+      | { type: 'text'; text: string }
+    > = [];
+    clips.forEach((clip, idx) => {
+      if (clips.length > 1) {
+        interactionInput.push({ type: 'text', text: `[Audio ${idx + 1}: ${clip.name}]` });
+      }
+      interactionInput.push({
+        type: 'audio',
+        mime_type: clip.mimeType,
+        data: clip.audioBase64,
+      });
+    });
+    interactionInput.push({ type: 'text', text: promptText });
 
     let lastErr: unknown = null;
 
-    // Primary fast path: generateContent with JSON output and per-model timeout
-    for (const modelName of generateContentModels) {
-      const controller = new AbortController();
-      const timeoutTimer = setTimeout(
-        () => controller.abort(new Error(`Timeout pada ${modelName}`)),
-        18_000
-      );
+    // Primary path: Interactions API with Gemini 4 Hydrogen first
+    for (const candidate of INTERACTION_MODELS) {
       try {
-        const thinkingConfig = getThinkingConfigForModel(modelName);
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: cleanMime,
-                    data: audioBase64,
-                  },
-                },
-                { text: promptText },
-              ],
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model: candidate.model,
+            system_instruction: systemInstruction,
+            input: interactionInput,
+            generation_config: {
+              thinking_level: candidate.thinkingLevel,
             },
-          ],
-          config: {
-            abortSignal: controller.signal,
-            ...(thinkingConfig ? { thinkingConfig } : {}),
-            systemInstruction,
-            responseMimeType: 'application/json',
-          },
-        });
-        clearTimeout(timeoutTimer);
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: RISK_AUDIO_SCHEMA,
+            },
+            store: false,
+          }),
+          candidate.timeoutMs,
+          candidate.model
+        );
 
-        const rawOut = (response.text ?? '').trim();
+        const rawOut = (interaction.output_text ?? '').trim();
         if (!rawOut) {
           throw new Error('Respons analisa audio kosong.');
         }
 
         const parsed = extractRiskJsonObject(rawOut);
         sendJson(res, 200, {
-          modelUsed: modelName,
+          modelUsed: candidate.model,
+          clipsAnalyzed: clips.length,
           analysis: formatRiskAudioPayload(parsed),
         });
         return;
       } catch (err) {
-        clearTimeout(timeoutTimer);
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
         if (isFatalKeyError(msg)) {
@@ -333,47 +397,57 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
       }
     }
 
-    // Secondary fallback: Interactions API (only in AI Studio environment with internal aliases)
-    if (!preferPublicModels) {
-      for (const candidate of AISTUDIO_INTERACTION_MODELS) {
-      try {
-        const interaction = await ai.interactions.create({
-          model: candidate.model,
-          system_instruction: systemInstruction,
-          input: [
-            {
-              type: 'audio',
-              mime_type: cleanMime,
-              data: audioBase64,
-            },
-            {
-              type: 'text',
-              text: promptText,
-            },
-          ],
-          generation_config: {
-            thinking_level: candidate.thinkingLevel,
-          },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: RISK_AUDIO_SCHEMA,
-          },
-          store: false,
-        });
+    // Secondary fallback: generateContent with JSON output
+    const contentParts: Array<
+      { text: string } | { inlineData: { mimeType: string; data: string } }
+    > = [];
+    clips.forEach((clip, idx) => {
+      if (clips.length > 1) {
+        contentParts.push({ text: `[Audio ${idx + 1}: ${clip.name}]` });
+      }
+      contentParts.push({
+        inlineData: {
+          mimeType: clip.mimeType,
+          data: clip.audioBase64,
+        },
+      });
+    });
+    contentParts.push({ text: promptText });
 
-        const rawOut = (interaction.output_text ?? '').trim();
+    for (const modelName of GENERATE_CONTENT_FALLBACK_MODELS) {
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(
+        () => controller.abort(new Error(`Timeout pada ${modelName}`)),
+        modelName === 'gemini-4-hydrogen' ? 40_000 : 20_000
+      );
+      try {
+        const thinkingConfig = getThinkingConfigForModel(modelName);
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [{ role: 'user', parts: contentParts }],
+          config: {
+            abortSignal: controller.signal,
+            ...(thinkingConfig ? { thinkingConfig } : {}),
+            systemInstruction,
+            responseMimeType: 'application/json',
+          },
+        });
+        clearTimeout(timeoutTimer);
+
+        const rawOut = (response.text ?? '').trim();
         if (!rawOut) {
           throw new Error('Respons analisa audio kosong.');
         }
 
         const parsed = extractRiskJsonObject(rawOut);
         sendJson(res, 200, {
-          modelUsed: candidate.model,
+          modelUsed: modelName,
+          clipsAnalyzed: clips.length,
           analysis: formatRiskAudioPayload(parsed),
         });
         return;
       } catch (err) {
+        clearTimeout(timeoutTimer);
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
         if (isFatalKeyError(msg)) {
@@ -389,7 +463,6 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
           return;
         }
         continue;
-      }
       }
     }
 
