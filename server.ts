@@ -484,12 +484,98 @@ Lalu transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–
 - S (Keparahan / Dampak jika terjadi): 1 = tidak terasa, 3 = ringan, 5 = sedang, 7 = berat, 9 = sangat berbahaya / merugikan besar, 10 = fatal/maksimal.
 - O (Kemungkinan terjadi): 1 = hampir tidak pernah, 3 = jarang, 5 = kadang-kadang, 7 = sering, 9 = sangat sering, 10 = hampir pasti setiap saat.
 - D (Kesulitan deteksi sebelum terdampak): 1 = pasti langsung sadar sejak awal, 3 = mudah disadari, 5 = sedang/kadang terlambat sadar, 7 = sulit disadari, 9 = hampir tak terlihat/spontan tanpa tanda, 10 = sama sekali tidak sadar sampai sudah terjadi.
-Jika audio hening, hanya berisi noise, atau tidak terdengar ucapan yang jelas, JANGAN pernah mengarang isi ucapan — isi transcript dengan "Tidak terdengar ucapan yang jelas." dan jelaskan secara jujur di summary. Kembalikan JSON sesuai skema.`;
+Jika audio hening, hanya berisi noise, atau tidak terdengar ucapan yang jelas, JANGAN pernah mengarang isi ucapan — isi transcript dengan "Tidak terdengar ucapan yang jelas." dan jelaskan secara jujur di summary.
+Kembalikan HANYA JSON valid dengan properti: transcript (string), severity (integer 1-10), occurrence (integer 1-10), detection (integer 1-10), severityReason (string), occurrenceReason (string), detectionReason (string), summary (string), failureReasons (string, pisahkan koma atau kosong), successReasons (string, pisahkan koma atau kosong), recommendation (string).`;
 
     const promptText = `Konteks ${contextLabel}: "${safeContextName}".
 Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
 
+    const formatPayload = (parsed: Record<string, unknown>) => {
+      const str = (key: string) =>
+        typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '';
+      return {
+        transcript: str('transcript'),
+        severity: clampServerScore(parsed.severity),
+        occurrence: clampServerScore(parsed.occurrence),
+        detection: clampServerScore(parsed.detection),
+        severityReason: str('severityReason'),
+        occurrenceReason: str('occurrenceReason'),
+        detectionReason: str('detectionReason'),
+        summary: str('summary'),
+        failureReasons: str('failureReasons'),
+        successReasons: str('successReasons'),
+        recommendation: str('recommendation'),
+      };
+    };
+
+    const generateModels = ['gemini-3.5-flash-lite', ...PUBLIC_GEMINI_MODELS];
     let lastErr: unknown = null;
+
+    for (const modelName of generateModels) {
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(
+        () => controller.abort(new Error(`Timeout pada ${modelName}`)),
+        22_000
+      );
+      try {
+        const thinkingLevel = getThinkingLevelForModel(modelName);
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: cleanMime,
+                    data: cleanBase64,
+                  },
+                },
+                { text: promptText },
+              ],
+            },
+          ],
+          config: {
+            abortSignal: controller.signal,
+            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+            systemInstruction,
+            responseMimeType: 'application/json',
+          },
+        });
+        clearTimeout(timeoutTimer);
+
+        const rawOut = (response.text ?? '').trim();
+        if (!rawOut) {
+          throw new Error('Respons analisa audio kosong.');
+        }
+
+        const parsed = extractRiskJsonObject(rawOut);
+        res.json({
+          modelUsed: modelName,
+          analysis: formatPayload(parsed),
+        });
+        return;
+      } catch (err) {
+        clearTimeout(timeoutTimer);
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[risk-audio] generateContent ${modelName} (${cleanMime}, ${cleanBase64.length} chars) failed:`, msg);
+        if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('API key not valid')) {
+          res.status(403).json({
+            error: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+          res.status(429).json({
+            error: 'Kuota Gemini AI sedang penuh sementara. Coba lagi sebentar atau periksa kuota di Settings > Secrets.',
+          });
+          return;
+        }
+        continue;
+      }
+    }
+
     for (const candidate of RISK_AUDIO_MODELS) {
       try {
         const interaction = await ai.interactions.create({
@@ -523,24 +609,9 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
         }
 
         const parsed = extractRiskJsonObject(rawOut);
-        const str = (key: string) =>
-          typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '';
-
         res.json({
           modelUsed: candidate.model,
-          analysis: {
-            transcript: str('transcript'),
-            severity: clampServerScore(parsed.severity),
-            occurrence: clampServerScore(parsed.occurrence),
-            detection: clampServerScore(parsed.detection),
-            severityReason: str('severityReason'),
-            occurrenceReason: str('occurrenceReason'),
-            detectionReason: str('detectionReason'),
-            summary: str('summary'),
-            failureReasons: str('failureReasons'),
-            successReasons: str('successReasons'),
-            recommendation: str('recommendation'),
-          },
+          analysis: formatPayload(parsed),
         });
         return;
       } catch (err) {

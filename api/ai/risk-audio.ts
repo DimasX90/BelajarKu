@@ -1,10 +1,20 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 
-const RISK_AUDIO_MODELS = [
+export const config = {
+  maxDuration: 60,
+};
+
+const AISTUDIO_INTERACTION_MODELS = [
   { model: 'gemini-3.5-flash-lite', thinkingLevel: 'minimal' as const },
   { model: 'gemini-helium', thinkingLevel: 'minimal' as const },
   { model: 'gemini-4-hydrogen', thinkingLevel: 'low' as const },
+] as const;
+
+const PUBLIC_AUDIO_MODELS = [
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
 ] as const;
 
 const RISK_AUDIO_SCHEMA = {
@@ -111,6 +121,43 @@ function extractRiskJsonObject(raw: string): Record<string, unknown> {
   return JSON.parse(jsonText) as Record<string, unknown>;
 }
 
+function formatRiskAudioPayload(parsed: Record<string, unknown>) {
+  const str = (key: string) =>
+    typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '';
+  return {
+    transcript: str('transcript'),
+    severity: clampServerScore(parsed.severity),
+    occurrence: clampServerScore(parsed.occurrence),
+    detection: clampServerScore(parsed.detection),
+    severityReason: str('severityReason'),
+    occurrenceReason: str('occurrenceReason'),
+    detectionReason: str('detectionReason'),
+    summary: str('summary'),
+    failureReasons: str('failureReasons'),
+    successReasons: str('successReasons'),
+    recommendation: str('recommendation'),
+  };
+}
+
+function getThinkingLevelForModel(modelName: string): ThinkingLevel | undefined {
+  if (!/^gemini-(3|4)/i.test(modelName)) return undefined;
+  return modelName === 'gemini-3.5-flash-lite'
+    ? ThinkingLevel.MINIMAL
+    : ThinkingLevel.LOW;
+}
+
+function isFatalKeyError(msg: string): boolean {
+  return (
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('API key not valid')
+  );
+}
+
+function isQuotaError(msg: string): boolean {
+  return msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429');
+}
+
 interface VercelReq extends IncomingMessage {
   body?: unknown;
 }
@@ -166,22 +213,27 @@ export default async function handler(req: VercelReq, res: ServerResponse): Prom
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY || '';
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
     if (!apiKey) {
       sendJson(res, 503, {
-        error: 'Kunci Gemini AI di server belum tersedia. Periksa pengaturan Secrets terlebih dahulu.',
+        error: 'Kunci Gemini AI di server belum tersedia. Periksa pengaturan Environment Variables terlebih dahulu.',
       });
       return;
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
+    const isVercel = Boolean(process.env.VERCEL);
+    const ai = new GoogleGenAI(
+      isVercel
+        ? { apiKey }
+        : {
+            apiKey,
+            httpOptions: {
+              headers: {
+                'User-Agent': 'aistudio-build',
+              },
+            },
+          }
+    );
 
     const cleanMime = sanitizeRiskAudioMime(mimeType);
     const safeContextName = contextName.trim()
@@ -195,13 +247,85 @@ Lalu transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–
 - S (Keparahan / Dampak jika terjadi): 1 = tidak terasa, 3 = ringan, 5 = sedang, 7 = berat, 9 = sangat berbahaya / merugikan besar, 10 = fatal/maksimal.
 - O (Kemungkinan terjadi): 1 = hampir tidak pernah, 3 = jarang, 5 = kadang-kadang, 7 = sering, 9 = sangat sering, 10 = hampir pasti setiap saat.
 - D (Kesulitan deteksi sebelum terdampak): 1 = pasti langsung sadar sejak awal, 3 = mudah disadari, 5 = sedang/kadang terlambat sadar, 7 = sulit disadari, 9 = hampir tak terlihat/spontan tanpa tanda, 10 = sama sekali tidak sadar sampai sudah terjadi.
-Jika audio hening, hanya berisi noise, atau tidak terdengar ucapan yang jelas, JANGAN pernah mengarang isi ucapan — isi transcript dengan "Tidak terdengar ucapan yang jelas." dan jelaskan secara jujur di summary. Kembalikan JSON sesuai skema.`;
+Jika audio hening, hanya berisi noise, atau tidak terdengar ucapan yang jelas, JANGAN pernah mengarang isi ucapan — isi transcript dengan "Tidak terdengar ucapan yang jelas." dan jelaskan secara jujur di summary.
+Kembalikan HANYA JSON valid dengan properti: transcript (string), severity (integer 1-10), occurrence (integer 1-10), detection (integer 1-10), severityReason (string), occurrenceReason (string), detectionReason (string), summary (string), failureReasons (string, pisahkan koma atau kosong), successReasons (string, pisahkan koma atau kosong), recommendation (string).`;
 
     const promptText = `Konteks ${contextLabel}: "${safeContextName}".
 Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
 
+    const generateContentModels = isVercel
+      ? [...PUBLIC_AUDIO_MODELS, 'gemini-3.5-flash-lite']
+      : ['gemini-3.5-flash-lite', ...PUBLIC_AUDIO_MODELS];
+
     let lastErr: unknown = null;
-    for (const candidate of RISK_AUDIO_MODELS) {
+
+    // Primary fast path: generateContent with JSON output and per-model timeout
+    for (const modelName of generateContentModels) {
+      const controller = new AbortController();
+      const timeoutTimer = setTimeout(
+        () => controller.abort(new Error(`Timeout pada ${modelName}`)),
+        22_000
+      );
+      try {
+        const thinkingLevel = getThinkingLevelForModel(modelName);
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: cleanMime,
+                    data: audioBase64,
+                  },
+                },
+                { text: promptText },
+              ],
+            },
+          ],
+          config: {
+            abortSignal: controller.signal,
+            ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
+            systemInstruction,
+            responseMimeType: 'application/json',
+          },
+        });
+        clearTimeout(timeoutTimer);
+
+        const rawOut = (response.text ?? '').trim();
+        if (!rawOut) {
+          throw new Error('Respons analisa audio kosong.');
+        }
+
+        const parsed = extractRiskJsonObject(rawOut);
+        sendJson(res, 200, {
+          modelUsed: modelName,
+          analysis: formatRiskAudioPayload(parsed),
+        });
+        return;
+      } catch (err) {
+        clearTimeout(timeoutTimer);
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (isFatalKeyError(msg)) {
+          sendJson(res, 403, {
+            error: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa pengaturan Environment Variables.',
+          });
+          return;
+        }
+        if (isQuotaError(msg)) {
+          sendJson(res, 429, {
+            error: 'Kuota Gemini AI sedang penuh sementara. Coba lagi sebentar lagi.',
+          });
+          return;
+        }
+        continue;
+      }
+    }
+
+    // Secondary fallback: Interactions API (useful in AI Studio environments)
+    for (const candidate of AISTUDIO_INTERACTION_MODELS) {
       try {
         const interaction = await ai.interactions.create({
           model: candidate.model,
@@ -234,38 +358,23 @@ Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalama
         }
 
         const parsed = extractRiskJsonObject(rawOut);
-        const str = (key: string) =>
-          typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '';
-
         sendJson(res, 200, {
           modelUsed: candidate.model,
-          analysis: {
-            transcript: str('transcript'),
-            severity: clampServerScore(parsed.severity),
-            occurrence: clampServerScore(parsed.occurrence),
-            detection: clampServerScore(parsed.detection),
-            severityReason: str('severityReason'),
-            occurrenceReason: str('occurrenceReason'),
-            detectionReason: str('detectionReason'),
-            summary: str('summary'),
-            failureReasons: str('failureReasons'),
-            successReasons: str('successReasons'),
-            recommendation: str('recommendation'),
-          },
+          analysis: formatRiskAudioPayload(parsed),
         });
         return;
       } catch (err) {
         lastErr = err;
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+        if (isFatalKeyError(msg)) {
           sendJson(res, 403, {
-            error: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.',
+            error: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa pengaturan Environment Variables.',
           });
           return;
         }
-        if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+        if (isQuotaError(msg)) {
           sendJson(res, 429, {
-            error: 'Kuota Gemini AI sedang penuh sementara. Coba lagi sebentar atau periksa kuota di Settings > Secrets.',
+            error: 'Kuota Gemini AI sedang penuh sementara. Coba lagi sebentar lagi.',
           });
           return;
         }

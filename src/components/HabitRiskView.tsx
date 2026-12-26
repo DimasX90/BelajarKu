@@ -667,12 +667,15 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
 
     setNewAudioPreview(blob);
     setIsAnalyzingAudio(true);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 50_000);
     try {
       const audioBase64 = await blobToBase64(blob);
       const mimeType = normalizeAudioMimeType(rawMime || blob.type);
       const response = await fetch('/api/ai/risk-audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           audioBase64,
           mimeType,
@@ -714,9 +717,16 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       }
       setAudioAnalysis(data.analysis);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal menghubungi layanan analisa audio AI.';
-      setAudioError(msg);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setAudioError(
+          'Waktu analisa audio habis (lebih dari 50 detik). Periksa koneksi internet atau coba rekam lebih singkat.'
+        );
+      } else {
+        const msg = err instanceof Error ? err.message : 'Gagal menghubungi layanan analisa audio AI.';
+        setAudioError(msg);
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsAnalyzingAudio(false);
     }
   };
