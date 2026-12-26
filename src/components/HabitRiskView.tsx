@@ -146,16 +146,66 @@ function formatDecimalID(value: number, decimals = 1): string {
 }
 
 const BASE_10_REDUCTION_GUIDE = [
-  { pct: 0, score: 10, note: 'Belum ada pengurangan (kondisi awal)' },
-  { pct: 10, score: 9, note: 'Langkah sangat ringan' },
-  { pct: 20, score: 8, note: 'Lebih waspada / niat awal' },
-  { pct: 30, score: 7, note: 'Mulai ada pengingat sesekali' },
-  { pct: 40, score: 6, note: 'Kebiasaan / pengingat rutin' },
-  { pct: 50, score: 5, note: 'Separuh risiko berhasil ditekan' },
-  { pct: 60, score: 4, note: 'Ubah rute / lingkungan cukup jelas' },
-  { pct: 70, score: 3, note: 'Pencegahan kuat & konsisten' },
-  { pct: 80, score: 2, note: 'Pemicu hampir selalu terhindari' },
-  { pct: 90, score: 1, note: 'Kontrol maksimal (skor minimal 1)' },
+  {
+    pct: 0,
+    score: 10,
+    noteO: 'Belum ada pencegahan',
+    noteD: 'Belum ada tanda / pengingat',
+  },
+  {
+    pct: 10,
+    score: 9,
+    noteO: 'Hindari pemicu sesekali',
+    noteD: 'Mulai peka saat terasa janggal',
+  },
+  {
+    pct: 20,
+    score: 8,
+    noteO: 'Kurangi waktu di situasi rawan',
+    noteD: 'Sesekali cek kondisi sekitar',
+  },
+  {
+    pct: 30,
+    score: 7,
+    noteO: 'Siapkan rencana alternatif ringan',
+    noteD: 'Pasang pengingat / alarm sesekali',
+  },
+  {
+    pct: 40,
+    score: 6,
+    noteO: 'Rutinkan batas jarak dari pemicu',
+    noteD: 'Pakai pengingat atau catatan rutin',
+  },
+  {
+    pct: 50,
+    score: 5,
+    noteO: 'Separuh pemicu berhasil dicegah',
+    noteD: 'Separuh tanda awal cepat disadari',
+  },
+  {
+    pct: 60,
+    score: 4,
+    noteO: 'Ubah rute / jadwal / lingkungan',
+    noteD: 'Checklist jelas sebelum beraktivitas',
+  },
+  {
+    pct: 70,
+    score: 3,
+    noteO: 'Lingkungan aman & pencegahan kuat',
+    noteD: 'Ada alarm otomatis / teman memantau',
+  },
+  {
+    pct: 80,
+    score: 2,
+    noteO: 'Pemicu hampir selalu terhindari',
+    noteD: 'Hampir selalu sadar sejak tanda awal',
+  },
+  {
+    pct: 90,
+    score: 1,
+    noteO: 'Pencegahan maksimal (skor min. 1)',
+    noteD: 'Deteksi langsung sejak awal (min. 1)',
+  },
 ];
 
 function formatLogDateID(iso: string): string {
@@ -1470,7 +1520,7 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                   Panduan Angka Pasti Pengurangan (Patokan Nilai Awal 10)
                 </h4>
                 <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                  Gunakan angka bulat kelipatan <strong>10%</strong> agar mudah diisi untuk <strong>O</strong> maupun <strong>D</strong>.
+                  Gunakan angka bulat kelipatan <strong>10%</strong>. Persentase <strong>O</strong> dan <strong>D</strong> boleh diisi berbeda sesuai tindakanmu.
                 </p>
               </div>
 
@@ -1478,11 +1528,12 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                 <table className="w-full text-[11px] text-left">
                   <thead className="bg-[#F5F6F8] dark:bg-[#23252A] text-[#4B5563] dark:text-[#D1D5DB]">
                     <tr>
-                      <th className="px-2.5 py-2 font-semibold whitespace-nowrap">% Kurang</th>
-                      <th className="px-2.5 py-2 font-semibold whitespace-nowrap text-center">
-                        Skor baru
+                      <th className="px-2.5 py-2 font-semibold whitespace-nowrap">%</th>
+                      <th className="px-2 py-2 font-semibold whitespace-nowrap text-center">
+                        Skor
                       </th>
-                      <th className="px-2.5 py-2 font-semibold">Arti praktis</th>
+                      <th className="px-2.5 py-2 font-semibold">Contoh untuk O (cegah)</th>
+                      <th className="px-2.5 py-2 font-semibold">Contoh untuk D (deteksi)</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] tabular-nums">
@@ -1491,11 +1542,14 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                         <td className="px-2.5 py-2 font-bold text-[#1E3A5F] dark:text-sky-300 whitespace-nowrap">
                           {row.pct}%
                         </td>
-                        <td className="px-2.5 py-2 font-bold text-center text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
+                        <td className="px-2 py-2 font-bold text-center text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
                           {row.score}
                         </td>
                         <td className="px-2.5 py-2 text-[#4B5563] dark:text-[#D1D5DB]">
-                          {row.note}
+                          {row.noteO}
+                        </td>
+                        <td className="px-2.5 py-2 text-[#4B5563] dark:text-[#D1D5DB]">
+                          {row.noteD}
                         </td>
                       </tr>
                     ))}
