@@ -1,4 +1,5 @@
 import type {
+  ActionPriorityLevel,
   HabitGoalItem,
   HabitItem,
   HabitRiskCategory,
@@ -6,6 +7,7 @@ import type {
   HabitRiskPeriodDays,
   ProfileId,
   TemporaryRiskBoost,
+  TemporaryRiskEvent,
 } from '../types/planner';
 import {
   addDaysToDateKey,
@@ -22,6 +24,105 @@ export function getHabitRiskLogsKey(profile: ProfileId): string {
 
 export function getTempRiskBoostKey(profile: ProfileId): string {
   return `belajarku_temp_risk_boost_${profile}`;
+}
+
+export function getTempRiskEventsKey(profile: ProfileId): string {
+  return `belajarku_temp_risk_events_${profile}`;
+}
+
+export interface TempEventRiskBreakdown {
+  event: TemporaryRiskEvent;
+  eventP: number;
+  eventPRepeat: number;
+  eventRiskScore: number;
+  eventCategory: HabitRiskCategory;
+}
+
+export interface CombinedRiskResult {
+  windowMinutes: number;
+  totalEventMinutes: number;
+  normalMinutes: number;
+  effectiveTotalMinutes: number;
+  pNormal: number;
+  pFinal: number;
+  pRepeatNormal: number;
+  pRepeatFinal: number;
+  riskScoreNormal: number;
+  riskScoreFinal: number;
+  categoryNormal: HabitRiskCategory;
+  categoryFinal: HabitRiskCategory;
+  riskDelta: number;
+  weightedBoostPct: number;
+  eventBreakdowns: TempEventRiskBreakdown[];
+}
+
+export function computeCombinedRiskWithTempEvents(input: {
+  pNormal: number;
+  m: number;
+  impactD: number;
+  events: TemporaryRiskEvent[];
+  windowMinutes: number;
+}): CombinedRiskResult {
+  const safePNormal = Math.max(0, Math.min(1, input.pNormal));
+  const safeM = Math.max(1, Math.round(input.m));
+  const safeD = Math.max(1, Math.min(10, Math.round(input.impactD)));
+  const safeWindow = Math.max(1, Math.round(input.windowMinutes));
+
+  const pRepeatNormal = Math.max(0, Math.min(1, 1 - Math.pow(1 - safePNormal, safeM)));
+  const riskScoreNormal = Number((pRepeatNormal * safeD).toFixed(2));
+  const categoryNormal = getRiskCategory(riskScoreNormal);
+
+  let totalEventMinutes = 0;
+  let weightedPSum = 0;
+  let weightedBoostSum = 0;
+
+  const eventBreakdowns: TempEventRiskBreakdown[] = input.events.map((event) => {
+    const dur = Math.max(1, Math.round(event.durationMinutes));
+    const eventP = applyTemporaryRiskBoost(safePNormal, event.increasePct);
+    const eventPRepeat = Math.max(0, Math.min(1, 1 - Math.pow(1 - eventP, safeM)));
+    const eventRiskScore = Number((eventPRepeat * safeD).toFixed(2));
+    totalEventMinutes += dur;
+    weightedPSum += dur * eventP;
+    weightedBoostSum += dur * Math.max(0, event.increasePct);
+    return {
+      event,
+      eventP,
+      eventPRepeat,
+      eventRiskScore,
+      eventCategory: getRiskCategory(eventRiskScore),
+    };
+  });
+
+  const normalMinutes = Math.max(0, safeWindow - totalEventMinutes);
+  const effectiveTotalMinutes = Math.max(1, normalMinutes + totalEventMinutes);
+  const pFinal =
+    input.events.length === 0
+      ? safePNormal
+      : Math.max(0, Math.min(1, (normalMinutes * safePNormal + weightedPSum) / effectiveTotalMinutes));
+  const pRepeatFinal = Math.max(0, Math.min(1, 1 - Math.pow(1 - pFinal, safeM)));
+  const riskScoreFinal = Number((pRepeatFinal * safeD).toFixed(2));
+  const categoryFinal = getRiskCategory(riskScoreFinal);
+  const riskDelta = Number((riskScoreFinal - riskScoreNormal).toFixed(2));
+  const weightedBoostPct =
+    input.events.length === 0 ? 0 : weightedBoostSum / effectiveTotalMinutes;
+
+  return {
+    windowMinutes: safeWindow,
+    totalEventMinutes,
+    normalMinutes,
+    effectiveTotalMinutes,
+    pNormal: safePNormal,
+    pFinal,
+    pRepeatNormal,
+    pRepeatFinal,
+    riskScoreNormal,
+    riskScoreFinal,
+    categoryNormal,
+    categoryFinal,
+    riskDelta,
+    weightedBoostPct,
+    eventBreakdowns,
+  };
 }
 
 export function applyTemporaryRiskBoost(pUsed: number, increasePct: number): number {
@@ -452,27 +553,61 @@ export function getTopReasons(
     .slice(0, limit);
 }
 
+export type HabitRiskLogPatch = Partial<
+  Pick<
+    HabitRiskLogEntry,
+    | 'label'
+    | 'k'
+    | 'n'
+    | 'useLaplace'
+    | 'm'
+    | 'impactD'
+    | 'failureReason'
+    | 'successReason'
+    | 'fmeaS'
+    | 'fmeaO'
+    | 'fmeaD'
+    | 'simOReductionPct'
+    | 'simDReductionPct'
+  >
+>;
+
 export function recalculateRiskLogEntry(
   entry: HabitRiskLogEntry,
-  patch: Partial<
-    Pick<
-      HabitRiskLogEntry,
-      'label' | 'k' | 'n' | 'useLaplace' | 'm' | 'impactD' | 'failureReason' | 'successReason'
-    >
-  >
+  patch: HabitRiskLogPatch
 ): HabitRiskLogEntry {
   const nextN = patch.n ?? entry.n;
   const nextK = Math.min(nextN, patch.k ?? entry.k);
   const nextUseLaplace = patch.useLaplace ?? entry.useLaplace;
   const nextM = patch.m ?? entry.m;
-  const nextD = patch.impactD ?? entry.impactD;
+  const nextS = patch.fmeaS ?? patch.impactD ?? entry.fmeaS ?? entry.impactD;
   const metrics = calculateRiskMetrics({
     k: nextK,
     n: nextN,
     useLaplace: nextUseLaplace,
     m: nextM,
-    impactD: nextD,
+    impactD: nextS,
   });
+
+  const nextO = patch.fmeaO ?? mapProbabilityToOccurrence(metrics.pRepeat);
+  const nextD = patch.fmeaD ?? entry.fmeaD ?? 5;
+  const fmea = calculateFMEAMetrics({
+    severity: metrics.impactD,
+    occurrence: nextO,
+    detection: nextD,
+  });
+  const clampPct = (val?: number) =>
+    val === undefined || Number.isNaN(val)
+      ? undefined
+      : Math.max(0, Math.min(90, Math.round(val)));
+  const nextSimO =
+    patch.simOReductionPct !== undefined
+      ? clampPct(patch.simOReductionPct)
+      : entry.simOReductionPct;
+  const nextSimD =
+    patch.simDReductionPct !== undefined
+      ? clampPct(patch.simDReductionPct)
+      : entry.simDReductionPct;
 
   return {
     ...entry,
@@ -492,5 +627,374 @@ export function recalculateRiskLogEntry(
     pRepeat: metrics.pRepeat,
     riskScore: metrics.riskScore,
     category: metrics.category,
+    fmeaS: fmea.s,
+    fmeaO: fmea.o,
+    fmeaD: fmea.d,
+    rpn: fmea.rpn,
+    actionPriority: fmea.ap,
+    simOReductionPct: nextSimO,
+    simDReductionPct: nextSimD,
   };
 }
+
+export function mapProbabilityToOccurrence(probability: number): number {
+  const p = Math.max(0, Math.min(1, probability));
+  if (p <= 0.001) return 1;
+  if (p <= 0.01) return 2;
+  if (p <= 0.05) return 3;
+  if (p <= 0.1) return 4;
+  if (p <= 0.2) return 5;
+  if (p <= 0.35) return 6;
+  if (p <= 0.5) return 7;
+  if (p <= 0.65) return 8;
+  if (p <= 0.8) return 9;
+  return 10;
+}
+
+export function getSeverityLabelID(s: number): string {
+  const safe = Math.max(1, Math.min(10, Math.round(s)));
+  if (safe === 1) return 'Tidak terasa';
+  if (safe === 2) return 'Sangat ringan';
+  if (safe === 3) return 'Ringan';
+  if (safe === 4) return 'Agak rendah';
+  if (safe === 5) return 'Sedang';
+  if (safe === 6) return 'Cukup berat';
+  if (safe === 7) return 'Berat';
+  if (safe === 8) return 'Sangat berat';
+  if (safe === 9) return 'Kritis';
+  return 'Maksimal';
+}
+
+export function getOccurrenceLabelID(o: number): string {
+  const safe = Math.max(1, Math.min(10, Math.round(o)));
+  if (safe === 1) return 'Hampir tidak pernah';
+  if (safe === 2) return 'Sangat jarang';
+  if (safe === 3) return 'Jarang';
+  if (safe === 4) return 'Agak rendah';
+  if (safe === 5) return 'Sedang rendah';
+  if (safe === 6) return 'Sedang';
+  if (safe === 7) return 'Cukup tinggi';
+  if (safe === 8) return 'Tinggi';
+  if (safe === 9) return 'Sangat tinggi';
+  return 'Hampir pasti';
+}
+
+export function getDetectionLabelID(d: number): string {
+  const safe = Math.max(1, Math.min(10, Math.round(d)));
+  if (safe === 1) return 'Hampir pasti disadari';
+  if (safe === 2) return 'Sangat mudah disadari';
+  if (safe === 3) return 'Mudah disadari';
+  if (safe === 4) return 'Cukup mudah disadari';
+  if (safe === 5) return 'Sedang';
+  if (safe === 6) return 'Agak sulit disadari';
+  if (safe === 7) return 'Sulit disadari';
+  if (safe === 8) return 'Sangat sulit disadari';
+  if (safe === 9) return 'Hampir tak terlihat';
+  return 'Tidak terdeteksi';
+}
+
+export function getRpnCategory(rpn: number): HabitRiskCategory {
+  if (rpn >= 200) return 'Tinggi';
+  if (rpn >= 100) return 'Sedang';
+  return 'Rendah';
+}
+
+export function getActionPriorityLabelID(ap: ActionPriorityLevel): string {
+  if (ap === 'H') return 'Tinggi (H)';
+  if (ap === 'M') return 'Sedang (M)';
+  return 'Rendah (L)';
+}
+
+export interface ActionPriorityResult {
+  level: ActionPriorityLevel;
+  label: string;
+  reason: string;
+}
+
+/**
+ * AIAG & VDA FMEA (2019) Action Priority table based on Severity (S),
+ * Occurrence (O), and Detection difficulty (D), each scored 1–10.
+ */
+export function calculateActionPriority(
+  severity: number,
+  occurrence: number,
+  detection: number
+): ActionPriorityResult {
+  const s = Math.max(1, Math.min(10, Math.round(severity)));
+  const o = Math.max(1, Math.min(10, Math.round(occurrence)));
+  const d = Math.max(1, Math.min(10, Math.round(detection)));
+
+  let level: ActionPriorityLevel = 'L';
+  let reason = 'Kombinasi dampak, frekuensi, dan deteksi masih terkendali — cukup pantau rutin.';
+
+  if (s >= 9) {
+    if (o >= 6) {
+      level = 'H';
+      reason = 'Dampak sangat berat dan sering terjadi — wajib segera ditangani.';
+    } else if (o >= 4) {
+      if (d >= 2) {
+        level = 'H';
+        reason = 'Dampak sangat berat dengan kemungkinan cukup sering dan belum pasti terdeteksi.';
+      } else {
+        level = 'M';
+        reason = 'Dampak sangat berat meski sangat mudah disadari — perlu penguatan pencegahan.';
+      }
+    } else if (o >= 2) {
+      if (d >= 7) {
+        level = 'H';
+        reason = 'Dampak sangat berat dan pemicunya sulit disadari sebelum terlewat.';
+      } else if (d >= 5) {
+        level = 'M';
+        reason = 'Dampak sangat berat meski jarang terjadi — tingkatkan pengingat/deteksi.';
+      } else {
+        level = 'L';
+        reason = 'Jarang terjadi dan mudah disadari meski dampaknya besar — tetap waspadai.';
+      }
+    } else {
+      level = 'L';
+      reason = 'Sangat jarang terjadi — pertahankan pencegahan yang ada.';
+    }
+  } else if (s >= 7) {
+    if (o >= 8) {
+      level = 'H';
+      reason = 'Dampak tinggi dan sangat sering terjadi — prioritaskan perbaikan utama.';
+    } else if (o >= 6) {
+      if (d >= 2) {
+        level = 'H';
+        reason = 'Dampak tinggi dan sering terjadi dengan celah deteksi — perlu tindakan segera.';
+      } else {
+        level = 'M';
+        reason = 'Dampak tinggi dan sering terjadi, tetapi pemicu sudah sangat mudah terlihat.';
+      }
+    } else if (o >= 4) {
+      if (d >= 7) {
+        level = 'H';
+        reason = 'Dampak tinggi, cukup sering terjadi, dan sulit disadari lebih awal.';
+      } else {
+        level = 'M';
+        reason = 'Dampak tinggi dengan frekuensi sedang — jadwalkan langkah pengurangan hambatan.';
+      }
+    } else if (o >= 2) {
+      if (d >= 5) {
+        level = 'M';
+        reason = 'Dampak tinggi dan deteksi belum cukup kuat — perjelas tanda peringatan.';
+      } else {
+        level = 'L';
+        reason = 'Jarang terjadi dan cukup mudah disadari — cukup dipantau.';
+      }
+    } else {
+      level = 'L';
+      reason = 'Sangat jarang terjadi — risiko terkendali.';
+    }
+  } else if (s >= 4) {
+    if (o >= 8) {
+      if (d >= 5) {
+        level = 'H';
+        reason = 'Sangat sering terjadi dan cukup sulit terdeteksi — segera ubah pemicu atau pengingat.';
+      } else {
+        level = 'M';
+        reason = 'Sangat sering terjadi meski cukup mudah disadari — kurangi frekuensi hambatan.';
+      }
+    } else if (o >= 6) {
+      if (d >= 2) {
+        level = 'M';
+        reason = 'Cukup sering terjadi dengan dampak sedang — evaluasi cara pencegahan.';
+      } else {
+        level = 'L';
+        reason = 'Dampak sedang dan pemicu sangat mudah disadari.';
+      }
+    } else if (o >= 4) {
+      if (d >= 7) {
+        level = 'M';
+        reason = 'Frekuensi sedang dan pemicunya sulit disadari sebelum terlewat.';
+      } else {
+        level = 'L';
+        reason = 'Risiko berada di tingkat terkendali — lanjutkan pemantauan.';
+      }
+    } else {
+      level = 'L';
+      reason = 'Frekuensi rendah dan dampak sedang — cukup pantau berkala.';
+    }
+  } else if (s >= 2) {
+    if (o >= 8 && d >= 5) {
+      level = 'M';
+      reason = 'Dampak ringan tetapi sangat sering terjadi dan sulit disadari — perbaiki rutinitas kecil.';
+    } else {
+      level = 'L';
+      reason = 'Dampak ringan — fokuskan energi pada kebiasaan berprioritas lebih tinggi.';
+    }
+  } else {
+    level = 'L';
+    reason = 'Dampak sangat kecil — tidak memerlukan tindakan khusus.';
+  }
+
+  return {
+    level,
+    label: getActionPriorityLabelID(level),
+    reason,
+  };
+}
+
+export interface FMEAResult {
+  s: number;
+  o: number;
+  d: number;
+  rpn: number;
+  rpnCategory: HabitRiskCategory;
+  ap: ActionPriorityLevel;
+  apLabel: string;
+  apReason: string;
+}
+
+export function calculateFMEAMetrics(input: {
+  severity: number;
+  occurrence: number;
+  detection: number;
+}): FMEAResult {
+  const s = Math.max(1, Math.min(10, Math.round(input.severity)));
+  const o = Math.max(1, Math.min(10, Math.round(input.occurrence)));
+  const d = Math.max(1, Math.min(10, Math.round(input.detection)));
+  const rpn = s * o * d;
+  const apInfo = calculateActionPriority(s, o, d);
+
+  return {
+    s,
+    o,
+    d,
+    rpn,
+    rpnCategory: getRpnCategory(rpn),
+    ap: apInfo.level,
+    apLabel: apInfo.label,
+    apReason: apInfo.reason,
+  };
+}
+
+export function applyTempBoostToOccurrence(baseO: number, increasePct: number): number {
+  const safeO = Math.max(1, Math.min(10, baseO));
+  const safeBoost = Math.max(0, Math.min(200, increasePct));
+  return Math.max(1, Math.min(10, safeO * (1 + safeBoost / 100)));
+}
+
+export interface TempEventFMEABreakdown {
+  event: TemporaryRiskEvent;
+  eventORaw: number;
+  eventO: number;
+  eventFmea: FMEAResult;
+}
+
+export interface CombinedFMEAResult {
+  windowMinutes: number;
+  totalEventMinutes: number;
+  normalMinutes: number;
+  effectiveTotalMinutes: number;
+  oNormal: number;
+  oFinalRaw: number;
+  oFinalRounded: number;
+  fmeaNormal: FMEAResult;
+  fmeaFinal: FMEAResult;
+  rpnDelta: number;
+  eventBreakdowns: TempEventFMEABreakdown[];
+}
+
+export function computeCombinedFMEAWithTempEvents(input: {
+  s: number;
+  oNormal: number;
+  d: number;
+  events: TemporaryRiskEvent[];
+  windowMinutes: number;
+}): CombinedFMEAResult {
+  const safeS = Math.max(1, Math.min(10, Math.round(input.s)));
+  const safeO = Math.max(1, Math.min(10, Math.round(input.oNormal)));
+  const safeD = Math.max(1, Math.min(10, Math.round(input.d)));
+  const safeWindow = Math.max(1, Math.round(input.windowMinutes));
+
+  const fmeaNormal = calculateFMEAMetrics({ severity: safeS, occurrence: safeO, detection: safeD });
+
+  let totalEventMinutes = 0;
+  let weightedOSum = 0;
+
+  const eventBreakdowns: TempEventFMEABreakdown[] = input.events.map((event) => {
+    const dur = Math.max(1, Math.round(event.durationMinutes));
+    const eventORaw = applyTempBoostToOccurrence(safeO, event.increasePct);
+    const eventO = Math.max(1, Math.min(10, Math.round(eventORaw)));
+    totalEventMinutes += dur;
+    weightedOSum += dur * eventORaw;
+    return {
+      event,
+      eventORaw,
+      eventO,
+      eventFmea: calculateFMEAMetrics({ severity: safeS, occurrence: eventO, detection: safeD }),
+    };
+  });
+
+  const normalMinutes = Math.max(0, safeWindow - totalEventMinutes);
+  const effectiveTotalMinutes = Math.max(1, normalMinutes + totalEventMinutes);
+  const oFinalRaw =
+    input.events.length === 0
+      ? safeO
+      : Math.max(1, Math.min(10, (normalMinutes * safeO + weightedOSum) / effectiveTotalMinutes));
+  const oFinalRounded = Math.max(1, Math.min(10, Math.round(oFinalRaw)));
+  const fmeaFinal = calculateFMEAMetrics({
+    severity: safeS,
+    occurrence: oFinalRounded,
+    detection: safeD,
+  });
+
+  return {
+    windowMinutes: safeWindow,
+    totalEventMinutes,
+    normalMinutes,
+    effectiveTotalMinutes,
+    oNormal: safeO,
+    oFinalRaw,
+    oFinalRounded,
+    fmeaNormal,
+    fmeaFinal,
+    rpnDelta: fmeaFinal.rpn - fmeaNormal.rpn,
+    eventBreakdowns,
+  };
+}
+
+export interface FMEAMitigationResult {
+  baseFmea: FMEAResult;
+  newFmea: FMEAResult;
+  rpnDelta: number;
+  rpnReductionPct: number;
+}
+
+export function calculateFMEAMitigation(input: {
+  s: number;
+  o: number;
+  d: number;
+  oReductionPct: number;
+  dReductionPct: number;
+}): FMEAMitigationResult {
+  const baseFmea = calculateFMEAMetrics({
+    severity: input.s,
+    occurrence: input.o,
+    detection: input.d,
+  });
+  const safeORed = Math.max(0, Math.min(90, input.oReductionPct));
+  const safeDRed = Math.max(0, Math.min(90, input.dReductionPct));
+  const newO = Math.max(1, Math.round(baseFmea.o * (1 - safeORed / 100)));
+  const newD = Math.max(1, Math.round(baseFmea.d * (1 - safeDRed / 100)));
+  const newFmea = calculateFMEAMetrics({
+    severity: baseFmea.s,
+    occurrence: newO,
+    detection: newD,
+  });
+  const rpnDelta = newFmea.rpn - baseFmea.rpn;
+  const rpnReductionPct =
+    baseFmea.rpn > 0 && rpnDelta < 0
+      ? Math.round(((baseFmea.rpn - newFmea.rpn) / baseFmea.rpn) * 100)
+      : 0;
+
+  return {
+    baseFmea,
+    newFmea,
+    rpnDelta,
+    rpnReductionPct,
+  };
+}
+
+

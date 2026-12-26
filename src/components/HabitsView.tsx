@@ -46,6 +46,7 @@ import type {
   HabitReminderTime,
   HabitRiskLogEntry,
   TemporaryRiskBoost,
+  TemporaryRiskEvent,
 } from '../types/planner';
 import {
   buildHabitLogRows,
@@ -96,7 +97,19 @@ interface HabitsViewProps {
     patch: Partial<
       Pick<
         HabitRiskLogEntry,
-        'label' | 'k' | 'n' | 'useLaplace' | 'm' | 'impactD' | 'failureReason' | 'successReason'
+        | 'label'
+        | 'k'
+        | 'n'
+        | 'useLaplace'
+        | 'm'
+        | 'impactD'
+        | 'failureReason'
+        | 'successReason'
+        | 'fmeaS'
+        | 'fmeaO'
+        | 'fmeaD'
+        | 'simOReductionPct'
+        | 'simDReductionPct'
       >
     >
   ) => void;
@@ -105,6 +118,10 @@ interface HabitsViewProps {
   tempRiskBoost?: TemporaryRiskBoost | null;
   onActivateTempRiskBoost?: (boost: TemporaryRiskBoost) => void;
   onClearTempRiskBoost?: () => void;
+  tempRiskEvents?: TemporaryRiskEvent[];
+  onAddTempRiskEvent?: (evt: TemporaryRiskEvent) => void;
+  onDeleteTempRiskEvent?: (eventId: string) => void;
+  onClearTempRiskEventsForDate?: (dateKey: string) => void;
   onStartPomodoroForHabit: (habit: HabitItem) => void;
   onNotify?: (title: string, message: string, variant?: 'success' | 'info' | 'warning') => void;
 }
@@ -323,6 +340,10 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   tempRiskBoost = null,
   onActivateTempRiskBoost,
   onClearTempRiskBoost,
+  tempRiskEvents = [],
+  onAddTempRiskEvent,
+  onDeleteTempRiskEvent,
+  onClearTempRiskEventsForDate,
   onStartPomodoroForHabit,
   onNotify,
 }) => {
@@ -700,6 +721,10 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           tempRiskBoost={tempRiskBoost}
           onActivateTempRiskBoost={onActivateTempRiskBoost}
           onClearTempRiskBoost={onClearTempRiskBoost}
+          tempRiskEvents={tempRiskEvents}
+          onAddTempRiskEvent={onAddTempRiskEvent}
+          onDeleteTempRiskEvent={onDeleteTempRiskEvent}
+          onClearTempRiskEventsForDate={onClearTempRiskEventsForDate}
           onSaveLog={onSaveRiskLog}
           onUpdateLog={onUpdateRiskLog}
           onDeleteLog={onDeleteRiskLog}

@@ -324,6 +324,238 @@ app.post('/api/ai/gemini', async (req, res) => {
   }
 });
 
+const RISK_AUDIO_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
+] as const;
+
+const RISK_AUDIO_SCHEMA = {
+  type: 'object',
+  properties: {
+    transcript: {
+      type: 'string',
+      description: 'Transkrip rapi dari ucapan pengguna dalam Bahasa Indonesia.',
+    },
+    severity: {
+      type: 'integer',
+      description: 'Skor keparahan/dampak S skala 1 sampai 10.',
+    },
+    occurrence: {
+      type: 'integer',
+      description: 'Skor kemungkinan terjadi O skala 1 sampai 10.',
+    },
+    detection: {
+      type: 'integer',
+      description:
+        'Skor kesulitan deteksi D skala 1 sampai 10 (1 = pasti langsung sadar, 10 = sama sekali tidak terdeteksi).',
+    },
+    severityReason: {
+      type: 'string',
+      description: 'Alasan singkat 1 kalimat mengapa skor S tersebut dipilih.',
+    },
+    occurrenceReason: {
+      type: 'string',
+      description: 'Alasan singkat 1 kalimat mengapa skor O tersebut dipilih.',
+    },
+    detectionReason: {
+      type: 'string',
+      description: 'Alasan singkat 1 kalimat mengapa skor D tersebut dipilih.',
+    },
+    summary: {
+      type: 'string',
+      description: 'Ringkasan analisa risiko dari keluhan & pengalaman pengguna (1-2 kalimat).',
+    },
+    failureReasons: {
+      type: 'string',
+      description: 'Pemicu atau alasan terganggu yang disebut pengguna, pisahkan dengan koma. Kosongkan jika tidak disebut.',
+    },
+    successReasons: {
+      type: 'string',
+      description: 'Hal yang membantu tetap berhasil/aman yang disebut pengguna, pisahkan dengan koma. Kosongkan jika tidak disebut.',
+    },
+    recommendation: {
+      type: 'string',
+      description: '1-2 langkah pencegahan praktis dan aman yang disarankan dalam Bahasa Indonesia.',
+    },
+  },
+  required: [
+    'transcript',
+    'severity',
+    'occurrence',
+    'detection',
+    'severityReason',
+    'occurrenceReason',
+    'detectionReason',
+    'summary',
+    'failureReasons',
+    'successReasons',
+    'recommendation',
+  ],
+};
+
+function sanitizeRiskAudioMime(rawMime?: string): string {
+  const base = (rawMime || '').split(';')[0].trim().toLowerCase();
+  if (!base) return 'audio/webm';
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/mpeg3' || base === 'audio/x-mpeg-3') return 'audio/mp3';
+  if (base.startsWith('audio/')) return base;
+  return 'audio/webm';
+}
+
+function clampServerScore(val: unknown): number {
+  const n = typeof val === 'number' ? val : Number(val);
+  if (!Number.isFinite(n)) return 5;
+  return Math.max(1, Math.min(10, Math.round(n)));
+}
+
+app.post('/api/ai/risk-audio', async (req, res) => {
+  try {
+    const {
+      audioBase64,
+      mimeType,
+      contextName,
+      contextType,
+    }: {
+      audioBase64?: string;
+      mimeType?: string;
+      contextName?: string;
+      contextType?: 'habit' | 'goal';
+    } = req.body ?? {};
+
+    if (typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+      res.status(400).json({ error: 'Data audio tidak boleh kosong.' });
+      return;
+    }
+
+    const cleanBase64 = audioBase64.trim();
+    if (cleanBase64.length > 14_000_000) {
+      res.status(413).json({
+        error: 'Ukuran rekaman audio terlalu besar. Coba rekam lebih singkat (maks. sekitar 3 menit).',
+      });
+      return;
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY || '';
+    if (!apiKey) {
+      res.status(503).json({
+        error: 'Kunci Gemini AI di server belum tersedia. Periksa pengaturan Secrets terlebih dahulu.',
+      });
+      return;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const cleanMime = sanitizeRiskAudioMime(mimeType);
+    const safeContextName =
+      typeof contextName === 'string' && contextName.trim()
+        ? contextName.trim().slice(0, 160)
+        : 'Aktivitas / Kebiasaan pengguna';
+    const contextLabel = contextType === 'goal' ? 'Tujuan' : 'Kebiasaan';
+
+    const systemInstruction = `Anda adalah analis risiko perilaku & keselamatan pribadi berbasis FMEA (RPN = S × O × D + AP) yang ramah, objektif, dan berbahasa Indonesia natural.
+Dengarkan rekaman audio keluhan atau pengalaman pengguna dengan cermat (perhatikan kata-kata, situasi, frekuensi, kelelahan, serta nada urgensi).
+Lalu transkripsikan ucapan pengguna dengan rapi dan berikan penilaian skala 1–10:
+- S (Keparahan / Dampak jika terjadi): 1 = tidak terasa, 3 = ringan, 5 = sedang, 7 = berat, 9 = sangat berbahaya / merugikan besar, 10 = fatal/maksimal.
+- O (Kemungkinan terjadi): 1 = hampir tidak pernah, 3 = jarang, 5 = kadang-kadang, 7 = sering, 9 = sangat sering, 10 = hampir pasti setiap saat.
+- D (Kesulitan deteksi sebelum terdampak): 1 = pasti langsung sadar sejak awal, 3 = mudah disadari, 5 = sedang/kadang terlambat sadar, 7 = sulit disadari, 9 = hampir tak terlihat/spontan tanpa tanda, 10 = sama sekali tidak sadar sampai sudah terjadi.
+Jika audio tidak berisi ucapan yang jelas tentang keluhan/pengalaman, isi transcript dengan apa adanya (mis. "Tidak terdengar ucapan yang jelas") dan jelaskan di summary dengan jujur. Kembalikan JSON sesuai skema.`;
+
+    const promptText = `Konteks ${contextLabel}: "${safeContextName}".
+Tolong transkripsikan rekaman audio ini, analisa risiko dari keluhan & pengalaman yang diucapkan pengguna, lalu beri skor S, O, D (1–10), alasan masing-masing skor, pemicu terganggu, faktor pendukung berhasil (jika ada), dan 1–2 saran praktis yang aman.`;
+
+    let lastErr: unknown = null;
+    for (const candidate of RISK_AUDIO_MODELS) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: candidate,
+          system_instruction: systemInstruction,
+          input: [
+            {
+              type: 'audio',
+              mime_type: cleanMime,
+              data: cleanBase64,
+            },
+            {
+              type: 'text',
+              text: promptText,
+            },
+          ],
+          generation_config: {
+            thinking_level: 'low',
+          },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: RISK_AUDIO_SCHEMA,
+          },
+          store: false,
+        });
+
+        const rawOut = (interaction.output_text ?? '').trim();
+        if (!rawOut) {
+          throw new Error('Respons analisa audio kosong.');
+        }
+
+        const fenced = rawOut.match(/```(?:json)?\s*([\s\S]*?)```/i);
+        const jsonCandidate = fenced?.[1]?.trim() || rawOut;
+        const parsed = JSON.parse(jsonCandidate) as Record<string, unknown>;
+        const str = (key: string) =>
+          typeof parsed[key] === 'string' ? (parsed[key] as string).trim() : '';
+
+        res.json({
+          modelUsed: candidate,
+          analysis: {
+            transcript: str('transcript'),
+            severity: clampServerScore(parsed.severity),
+            occurrence: clampServerScore(parsed.occurrence),
+            detection: clampServerScore(parsed.detection),
+            severityReason: str('severityReason'),
+            occurrenceReason: str('occurrenceReason'),
+            detectionReason: str('detectionReason'),
+            summary: str('summary'),
+            failureReasons: str('failureReasons'),
+            successReasons: str('successReasons'),
+            recommendation: str('recommendation'),
+          },
+        });
+        return;
+      } catch (err) {
+        lastErr = err;
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+          res.status(403).json({
+            error: 'Kunci API Gemini tidak valid atau tidak memiliki izin. Periksa panel Settings > Secrets.',
+          });
+          return;
+        }
+        if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
+          res.status(429).json({
+            error: 'Kuota Gemini AI sedang penuh sementara. Coba lagi sebentar atau periksa kuota di Settings > Secrets.',
+          });
+          return;
+        }
+        continue;
+      }
+    }
+
+    const fallbackMsg =
+      lastErr instanceof Error ? lastErr.message : 'Gagal menganalisa audio dengan AI.';
+    res.status(502).json({ error: fallbackMsg });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Gagal memproses audio.';
+    res.status(502).json({ error: message });
+  }
+});
+
 app.post('/api/ai/groq', async (req, res) => {
   try {
     const {

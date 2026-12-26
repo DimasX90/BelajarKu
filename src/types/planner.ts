@@ -179,7 +179,21 @@ export interface HabitRiskLogEntry {
   category: HabitRiskCategory;
   failureReason?: string;
   successReason?: string;
+  tempEventsCount?: number;
+  tempTotalMinutes?: number;
+  tempWindowMinutes?: number;
+  baseRiskScore?: number;
+  tempEventsSummary?: string;
+  fmeaS?: number; // 1–10 (Severity / Dampak)
+  fmeaO?: number; // 1–10 (Occurrence / Kemungkinan)
+  fmeaD?: number; // 1–10 (Detection / Kesulitan Deteksi)
+  rpn?: number; // S * O * D (1–1000)
+  actionPriority?: ActionPriorityLevel;
+  simOReductionPct?: number; // 0–90 saved simulation reduction for O
+  simDReductionPct?: number; // 0–90 saved simulation reduction for D
 }
+
+export type ActionPriorityLevel = 'H' | 'M' | 'L';
 
 export interface TemporaryRiskBoost {
   id: string;
@@ -188,6 +202,17 @@ export interface TemporaryRiskBoost {
   durationMinutes: number;
   startedAt: string; // ISO string
   expiresAt: string; // ISO string
+}
+
+export interface TemporaryRiskEvent {
+  id: string;
+  dateKey: string; // YYYY-MM-DD
+  label: string;
+  increasePct: number; // e.g. 40 means +40% vulnerability
+  durationMinutes: number; // e.g. 5
+  sourceId?: string; // habitId or 'goal:<id>'
+  sourceName?: string;
+  createdAt: string; // ISO string
 }
 
 export type GroqModelId = 'openai/gpt-oss-120b' | 'llama-3.3-70b-versatile';

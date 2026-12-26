@@ -34,6 +34,7 @@ import type {
   TaskFocusBlock,
   TaskItem,
   TemporaryRiskBoost,
+  TemporaryRiskEvent,
 } from './types/planner';
 import { createSeedHabits, createSeedTasks, DEFAULT_AI_SETTINGS } from './data/seedData';
 import {
@@ -72,6 +73,7 @@ import { generateGoalId } from './utils/goalsLogic';
 import {
   getHabitRiskLogsKey,
   getTempRiskBoostKey,
+  getTempRiskEventsKey,
   getTemporaryRiskBoostStatus,
   recalculateRiskLogEntry,
 } from './utils/habitRiskLogic';
@@ -216,6 +218,9 @@ export default function App() {
     const saved = loadJSON<TemporaryRiskBoost | null>(getTempRiskBoostKey(activeProfile), null);
     return saved && getTemporaryRiskBoostStatus(saved).isActive ? saved : null;
   });
+  const [tempRiskEvents, setTempRiskEvents] = useState<TemporaryRiskEvent[]>(() =>
+    loadJSON<TemporaryRiskEvent[]>(getTempRiskEventsKey(activeProfile), [])
+  );
   const [notes, setNotes] = useState<NoteItem[]>(() =>
     normalizeNoteOrders(loadJSON(getNotesKey(activeProfile), createSeedNotes(activeProfile)))
   );
@@ -352,6 +357,14 @@ export default function App() {
       // ignore
     }
   }, [tempRiskBoost, activeProfile]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(getTempRiskEventsKey(activeProfile), JSON.stringify(tempRiskEvents));
+    } catch {
+      // ignore
+    }
+  }, [tempRiskEvents, activeProfile]);
 
   useEffect(() => {
     if (!tempRiskBoost) return;
@@ -704,6 +717,7 @@ export default function App() {
     setRiskLogs(loadJSON<HabitRiskLogEntry[]>(getHabitRiskLogsKey(nextProfile), []));
     const savedBoost = loadJSON<TemporaryRiskBoost | null>(getTempRiskBoostKey(nextProfile), null);
     setTempRiskBoost(savedBoost && getTemporaryRiskBoostStatus(savedBoost).isActive ? savedBoost : null);
+    setTempRiskEvents(loadJSON<TemporaryRiskEvent[]>(getTempRiskEventsKey(nextProfile), []));
     setNotes(normalizeNoteOrders(loadJSON(getNotesKey(nextProfile), createSeedNotes(nextProfile))));
     setSyncedDocsMeta(loadJSON<GoogleDocFileSummary[]>(getSyncedDocsKey(nextProfile), []));
     const nextSessions = loadJSON<ChatSession[]>(getChatSessionsKey(nextProfile), []);
@@ -1115,14 +1129,26 @@ export default function App() {
     patch: Partial<
       Pick<
         HabitRiskLogEntry,
-        'label' | 'k' | 'n' | 'useLaplace' | 'm' | 'impactD' | 'failureReason' | 'successReason'
+        | 'label'
+        | 'k'
+        | 'n'
+        | 'useLaplace'
+        | 'm'
+        | 'impactD'
+        | 'failureReason'
+        | 'successReason'
+        | 'fmeaS'
+        | 'fmeaO'
+        | 'fmeaD'
+        | 'simOReductionPct'
+        | 'simDReductionPct'
       >
     >
   ) => {
     setRiskLogs((prev) =>
       prev.map((log) => (log.id === logId ? recalculateRiskLogEntry(log, patch) : log))
     );
-    notify('Snapshot Diperbarui', 'Skor risiko dan kategori dihitung ulang otomatis.', 'success');
+    notify('Snapshot Diperbarui', 'Skor RPN dan prioritas AP dihitung ulang otomatis.', 'success');
   };
 
   const handleDeleteRiskLog = (logId: string) => {
@@ -1669,6 +1695,26 @@ export default function App() {
                     notify(
                       'Kembali Normal',
                       `Mode "${label}" dimatikan. Perhitungan risiko kembali ke angka normal.`,
+                      'info'
+                    );
+                  }}
+                  tempRiskEvents={tempRiskEvents}
+                  onAddTempRiskEvent={(evt) => {
+                    setTempRiskEvents((prev) => [evt, ...prev].slice(0, 100));
+                    notify(
+                      'Kejadian Sementara Tersimpan',
+                      `"${evt.label}" (+${evt.increasePct}% · ${evt.durationMinutes} mnt) digabung ke perhitungan skor final.`,
+                      'success'
+                    );
+                  }}
+                  onDeleteTempRiskEvent={(eventId) => {
+                    setTempRiskEvents((prev) => prev.filter((e) => e.id !== eventId));
+                  }}
+                  onClearTempRiskEventsForDate={(dateKey) => {
+                    setTempRiskEvents((prev) => prev.filter((e) => e.dateKey !== dateKey));
+                    notify(
+                      'Kejadian Hari Ini Dibersihkan',
+                      'Daftar kejadian sementara hari ini sudah dihapus.',
                       'info'
                     );
                   }}

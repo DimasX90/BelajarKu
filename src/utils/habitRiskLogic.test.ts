@@ -1,9 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyTempBoostToOccurrence,
   applyTemporaryRiskBoost,
+  calculateActionPriority,
+  calculateFMEAMetrics,
+  calculateFMEAMitigation,
   calculateMitigationSimulation,
   calculateRiskMetrics,
+  computeCombinedFMEAWithTempEvents,
+  computeCombinedRiskWithTempEvents,
   computeFormulaLinkMetrics,
   computeGoalPeriodCounts,
   computeGoalRiskSummary,
@@ -14,9 +20,12 @@ import {
   getHabitRiskLogsKey,
   getNextTreeStageTarget,
   getRiskCategory,
+  getRpnCategory,
   getTempRiskBoostKey,
+  getTempRiskEventsKey,
   getTemporaryRiskBoostStatus,
   getTopReasons,
+  mapProbabilityToOccurrence,
   recalculateRiskLogEntry,
   shouldAutoEnableLaplace,
 } from './habitRiskLogic';
@@ -141,6 +150,11 @@ test('recalculateRiskLogEntry and getTopReasons update scores and rank frequent 
   const updated = recalculateRiskLogEntry(base, { k: 0, n: 10, useLaplace: false, impactD: 5 });
   assert.equal(updated.riskScore, 0);
   assert.equal(updated.category, 'Rendah');
+  assert.equal(updated.fmeaS, 5);
+  assert.equal(updated.fmeaO, 1);
+  assert.equal(updated.fmeaD, 5);
+  assert.equal(updated.rpn, 25);
+  assert.equal(updated.actionPriority, 'L');
 
   const topFail = getTopReasons([
     base,
@@ -293,3 +307,224 @@ test('temporary risk boost isolates keys, clamps probability, formats duration, 
   assert.ok(boosted.pUsed > normal.pUsed);
   assert.ok(boosted.riskScore >= normal.riskScore);
 });
+
+test('getTempRiskEventsKey isolates per profile and computeCombinedRiskWithTempEvents weights durations accurately', () => {
+  assert.equal(getTempRiskEventsKey('pelajar'), 'belajarku_temp_risk_events_pelajar');
+  assert.equal(getTempRiskEventsKey('tamu'), 'belajarku_temp_risk_events_tamu');
+
+  // 0 events returns normal baseline untouched
+  const emptyRes = computeCombinedRiskWithTempEvents({
+    pNormal: 0.3,
+    m: 1,
+    impactD: 7,
+    events: [],
+    windowMinutes: 1440,
+  });
+  assert.equal(emptyRes.pFinal, 0.3);
+  assert.equal(emptyRes.riskScoreFinal, emptyRes.riskScoreNormal);
+  assert.equal(emptyRes.riskDelta, 0);
+  assert.equal(emptyRes.weightedBoostPct, 0);
+
+  // Single 5-min event (+40%) has larger weight in 60-min window than 1440-min window
+  const singleEvt = [
+    {
+      id: 'e1',
+      dateKey: '2026-12-25',
+      label: 'Beli sekop kecil sore hari',
+      increasePct: 40,
+      durationMinutes: 5,
+      createdAt: '2026-12-25T10:00:00.000Z',
+    },
+  ];
+  const win24h = computeCombinedRiskWithTempEvents({
+    pNormal: 0.3,
+    m: 1,
+    impactD: 7,
+    events: singleEvt,
+    windowMinutes: 1440,
+  });
+  const win1h = computeCombinedRiskWithTempEvents({
+    pNormal: 0.3,
+    m: 1,
+    impactD: 7,
+    events: singleEvt,
+    windowMinutes: 60,
+  });
+  assert.equal(win24h.totalEventMinutes, 5);
+  assert.equal(win24h.normalMinutes, 1435);
+  assert.ok(win24h.pFinal > 0.3);
+  assert.ok(win1h.pFinal > win24h.pFinal);
+  assert.ok(win1h.riskScoreFinal > win24h.riskScoreFinal);
+  // Check exact weighted average for 1h window: (55*0.3 + 5*0.42) / 60 = 0.31
+  assert.equal(Number(win1h.pFinal.toFixed(4)), 0.31);
+  assert.equal(win1h.riskScoreFinal, 2.17);
+
+  // Multiple events exceeding window clamp normalMinutes to 0 and clamp event p at 1
+  const multi = computeCombinedRiskWithTempEvents({
+    pNormal: 0.8,
+    m: 7,
+    impactD: 10,
+    events: [
+      {
+        id: 'e2',
+        dateKey: '2026-12-25',
+        label: 'Keluar rumah',
+        increasePct: 50,
+        durationMinutes: 40,
+        createdAt: '2026-12-25T10:00:00.000Z',
+      },
+      {
+        id: 'e3',
+        dateKey: '2026-12-25',
+        label: 'Perjalanan',
+        increasePct: 100,
+        durationMinutes: 30,
+        createdAt: '2026-12-25T11:00:00.000Z',
+      },
+    ],
+    windowMinutes: 60,
+  });
+  assert.equal(multi.normalMinutes, 0);
+  assert.equal(multi.effectiveTotalMinutes, 70);
+  assert.equal(multi.pFinal, 1);
+  assert.equal(multi.pRepeatFinal, 1);
+  assert.equal(multi.riskScoreFinal, 10);
+  assert.equal(multi.categoryFinal, 'Tinggi');
+});
+
+test('FMEA RPN and AIAG-VDA Action Priority (AP) calculate accurately and sync on log edits', () => {
+  assert.equal(mapProbabilityToOccurrence(0), 1);
+  assert.equal(mapProbabilityToOccurrence(0.05), 3);
+  assert.equal(mapProbabilityToOccurrence(0.2), 5);
+  assert.equal(mapProbabilityToOccurrence(0.5), 7);
+  assert.equal(mapProbabilityToOccurrence(0.8), 9);
+  assert.equal(mapProbabilityToOccurrence(0.95), 10);
+
+  assert.equal(getRpnCategory(99), 'Rendah');
+  assert.equal(getRpnCategory(100), 'Sedang');
+  assert.equal(getRpnCategory(199), 'Sedang');
+  assert.equal(getRpnCategory(200), 'Tinggi');
+
+  const high = calculateFMEAMetrics({ severity: 9, occurrence: 5, detection: 4 });
+  assert.equal(high.rpn, 180);
+  assert.equal(high.rpnCategory, 'Sedang');
+  assert.equal(high.ap, 'H');
+
+  const med = calculateActionPriority(9, 2, 5);
+  assert.equal(med.level, 'M');
+
+  const low = calculateActionPriority(3, 2, 2);
+  assert.equal(low.level, 'L');
+
+  const s1 = calculateActionPriority(1, 10, 10);
+  assert.equal(s1.level, 'L');
+
+  // High severity, low occurrence, hard to detect -> still H despite moderate RPN
+  const hiddenHighImpact = calculateFMEAMetrics({ severity: 10, occurrence: 2, detection: 8 });
+  assert.equal(hiddenHighImpact.rpn, 160);
+  assert.equal(hiddenHighImpact.ap, 'H');
+
+  const logEntry: HabitRiskLogEntry = {
+    id: 'fmea-log-1',
+    habitId: 'h1',
+    habitName: 'Membaca',
+    date: '2026-12-25T10:00:00.000Z',
+    periodDays: 7,
+    k: 3,
+    n: 6,
+    useLaplace: false,
+    m: 1,
+    impactD: 8,
+    pBase: 0.5,
+    pLaplace: 0.5,
+    pUsed: 0.5,
+    pRepeat: 0.5,
+    riskScore: 4,
+    category: 'Sedang',
+    fmeaS: 8,
+    fmeaO: 7,
+    fmeaD: 5,
+    rpn: 280,
+    actionPriority: 'H',
+  };
+  const updated = recalculateRiskLogEntry(logEntry, { k: 0, n: 10, useLaplace: false, impactD: 3 });
+  assert.equal(updated.fmeaS, 3);
+  assert.equal(updated.fmeaO, 1);
+  assert.equal(updated.fmeaD, 5);
+  assert.equal(updated.rpn, 15);
+  assert.equal(updated.actionPriority, 'L');
+});
+
+test('pure FMEA temporary vulnerability weighting and mitigation work without n/k/Laplace', () => {
+  assert.equal(Number(applyTempBoostToOccurrence(5, 40).toFixed(2)), 7);
+  assert.equal(applyTempBoostToOccurrence(9, 50), 10);
+
+  const combined = computeCombinedFMEAWithTempEvents({
+    s: 7,
+    oNormal: 5,
+    d: 5,
+    events: [
+      {
+        id: 'fe1',
+        dateKey: '2026-12-26',
+        label: 'Keluar rumah',
+        increasePct: 40,
+        durationMinutes: 30,
+        createdAt: '2026-12-26T08:00:00.000Z',
+      },
+    ],
+    windowMinutes: 60,
+  });
+  assert.equal(combined.normalMinutes, 30);
+  assert.equal(combined.oFinalRaw, 6);
+  assert.equal(combined.oFinalRounded, 6);
+  assert.equal(combined.fmeaNormal.rpn, 175);
+  assert.equal(combined.fmeaFinal.rpn, 210);
+  assert.equal(combined.rpnDelta, 35);
+
+  const sim = calculateFMEAMitigation({
+    s: 8,
+    o: 6,
+    d: 6,
+    oReductionPct: 50,
+    dReductionPct: 50,
+  });
+  assert.equal(sim.baseFmea.rpn, 288);
+  assert.equal(sim.newFmea.o, 3);
+  assert.equal(sim.newFmea.d, 3);
+  assert.equal(sim.newFmea.rpn, 72);
+  assert.equal(sim.rpnDelta, -216);
+  assert.equal(sim.rpnReductionPct, 75);
+
+  const savedSimLog = recalculateRiskLogEntry(
+    {
+      id: 'sim-log-1',
+      habitId: 'h1',
+      habitName: 'Fokus di jalan',
+      date: '2026-12-26T08:00:00.000Z',
+      periodDays: 7,
+      k: 0,
+      n: 0,
+      useLaplace: false,
+      m: 1,
+      impactD: 9,
+      pBase: 0.9,
+      pLaplace: 0.9,
+      pUsed: 0.9,
+      pRepeat: 0.9,
+      riskScore: 7.29,
+      category: 'Tinggi',
+      fmeaS: 9,
+      fmeaO: 9,
+      fmeaD: 9,
+      rpn: 729,
+      actionPriority: 'H',
+    },
+    { simOReductionPct: 60, simDReductionPct: 120 }
+  );
+  assert.equal(savedSimLog.simOReductionPct, 60);
+  assert.equal(savedSimLog.simDReductionPct, 90);
+});
+
+
+

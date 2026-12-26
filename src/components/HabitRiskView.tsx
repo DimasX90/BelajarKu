@@ -1,56 +1,62 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
+  CheckCircle2,
   Clock,
   Download,
   Edit3,
   Flame,
   Info,
+  Loader2,
+  Mic,
   RotateCcw,
   Save,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
+  Square,
   Target,
   Trash2,
   TrendingDown,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
+  ActionPriorityLevel,
   HabitGoalItem,
   HabitItem,
   HabitRiskCategory,
   HabitRiskLogEntry,
-  HabitRiskPeriodDays,
-  HabitRiskProjectionMode,
   TemporaryRiskBoost,
+  TemporaryRiskEvent,
 } from '../types/planner';
 import {
-  applyTemporaryRiskBoost,
-  calculateMitigationSimulation,
-  calculateRiskMetrics,
-  computeFormulaLinkMetrics,
-  computeGoalPeriodCounts,
-  computeHabitPeriodCounts,
+  applyTempBoostToOccurrence,
+  calculateFMEAMetrics,
+  calculateFMEAMitigation,
+  computeCombinedFMEAWithTempEvents,
   formatBoostDurationID,
-  formatPercentID,
-  formatScoreID,
-  getNextTreeStageTarget,
-  getRiskCategory,
+  getDetectionLabelID,
+  getOccurrenceLabelID,
+  getSeverityLabelID,
   getTemporaryRiskBoostStatus,
   getTopReasons,
-  shouldAutoEnableLaplace,
 } from '../utils/habitRiskLogic';
 import { calculateGoalProgress } from '../utils/goalsLogic';
 import {
   calculateHabitStats,
-  getHabitCircleProgress,
-  getHabitDailyProgress,
   getHabitTreeStage,
   getLocalDateKey,
   sanitizeNumericInput,
 } from '../utils/plannerLogic';
 import { AssistantMarkdown } from './AssistantMarkdown';
+import {
+  blobToBase64,
+  formatRecordingSeconds,
+  normalizeAudioMimeType,
+  type RiskAudioAnalysis,
+} from '../utils/riskAudioLogic';
 
 interface HabitRiskViewProps {
   habits: HabitItem[];
@@ -63,13 +69,29 @@ interface HabitRiskViewProps {
   tempRiskBoost?: TemporaryRiskBoost | null;
   onActivateTempRiskBoost?: (boost: TemporaryRiskBoost) => void;
   onClearTempRiskBoost?: () => void;
+  tempRiskEvents?: TemporaryRiskEvent[];
+  onAddTempRiskEvent?: (evt: TemporaryRiskEvent) => void;
+  onDeleteTempRiskEvent?: (eventId: string) => void;
+  onClearTempRiskEventsForDate?: (dateKey: string) => void;
   onSaveLog: (entry: HabitRiskLogEntry) => void;
   onUpdateLog: (
     logId: string,
     patch: Partial<
       Pick<
         HabitRiskLogEntry,
-        'label' | 'k' | 'n' | 'useLaplace' | 'm' | 'impactD' | 'failureReason' | 'successReason'
+        | 'label'
+        | 'k'
+        | 'n'
+        | 'useLaplace'
+        | 'm'
+        | 'impactD'
+        | 'failureReason'
+        | 'successReason'
+        | 'fmeaS'
+        | 'fmeaO'
+        | 'fmeaD'
+        | 'simOReductionPct'
+        | 'simDReductionPct'
       >
     >
   ) => void;
@@ -78,8 +100,6 @@ interface HabitRiskViewProps {
   onGoToHabits: () => void;
   onGoToGoals: () => void;
 }
-
-const PERIOD_OPTIONS: HabitRiskPeriodDays[] = [7, 14, 30];
 
 const CATEGORY_STYLE: Record<
   HabitRiskCategory,
@@ -101,6 +121,38 @@ const CATEGORY_STYLE: Record<
     text: 'text-[#C93F2E] dark:text-[#FCA5A5]',
   },
 };
+
+const AP_STYLE: Record<ActionPriorityLevel, { badge: string; label: string }> = {
+  L: {
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/60',
+    label: 'Rendah (L)',
+  },
+  M: {
+    badge: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800/60',
+    label: 'Sedang (M)',
+  },
+  H: {
+    badge: 'bg-[#FFF3F1] text-[#C93F2E] border-[#DE4C3A]/35 dark:bg-[#2F1D1B] dark:text-[#FCA5A5] dark:border-[#DE4C3A]/40',
+    label: 'Tinggi (H)',
+  },
+};
+
+function formatDecimalID(value: number, decimals = 1): string {
+  return value.toFixed(decimals).replace('.', ',');
+}
+
+const BASE_10_REDUCTION_GUIDE = [
+  { pct: 0, score: 10, note: 'Belum ada pengurangan (kondisi awal)' },
+  { pct: 10, score: 9, note: 'Langkah sangat ringan' },
+  { pct: 20, score: 8, note: 'Lebih waspada / niat awal' },
+  { pct: 30, score: 7, note: 'Mulai ada pengingat sesekali' },
+  { pct: 40, score: 6, note: 'Kebiasaan / pengingat rutin' },
+  { pct: 50, score: 5, note: 'Separuh risiko berhasil ditekan' },
+  { pct: 60, score: 4, note: 'Ubah rute / lingkungan cukup jelas' },
+  { pct: 70, score: 3, note: 'Pencegahan kuat & konsisten' },
+  { pct: 80, score: 2, note: 'Pemicu hampir selalu terhindari' },
+  { pct: 90, score: 1, note: 'Kontrol maksimal (skor minimal 1)' },
+];
 
 function formatLogDateID(iso: string): string {
   try {
@@ -130,6 +182,10 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   tempRiskBoost = null,
   onActivateTempRiskBoost,
   onClearTempRiskBoost,
+  tempRiskEvents = [],
+  onAddTempRiskEvent,
+  onDeleteTempRiskEvent,
+  onClearTempRiskEventsForDate,
   onSaveLog,
   onUpdateLog,
   onDeleteLog,
@@ -147,21 +203,20 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     () => initialGoalId || goals[0]?.id || ''
   );
   const [linkedGoalTagId, setLinkedGoalTagId] = useState<string>('');
-  const [periodDays, setPeriodDays] = useState<HabitRiskPeriodDays>(14);
-  const [includeIncompleteToday, setIncludeIncompleteToday] = useState(false);
 
-  const [projectionMode, setProjectionMode] = useState<HabitRiskProjectionMode | 'goal_remaining'>(
-    'weekly'
-  );
-  const [customMInput, setCustomMInput] = useState('14');
-  const [impactD, setImpactD] = useState(7);
+  // Pure FMEA inputs (1–10 each) — no n/k counting required
+  const [fmeaS, setFmeaS] = useState(7); // Keparahan / Dampak
+  const [fmeaO, setFmeaO] = useState(5); // Kemungkinan Terjadi
+  const [fmeaD, setFmeaD] = useState(5); // Kesulitan Deteksi
 
-  // Mitigation sliders
-  const [vulnReductionPct, setVulnReductionPct] = useState(30);
-  const [trialReductionPct, setTrialReductionPct] = useState(25);
+  // Mitigation simulation sliders
+  const [oReductionPct, setOReductionPct] = useState(30);
+  const [dReductionPct, setDReductionPct] = useState(25);
 
   // Temporary vulnerability boost form state
-  const [boostPresetLabel, setBoostPresetLabel] = useState<'Keluar rumah' | 'Perjalanan' | 'Sedang sibuk' | 'Kustom'>('Keluar rumah');
+  const [boostPresetLabel, setBoostPresetLabel] = useState<
+    'Keluar rumah' | 'Perjalanan' | 'Sedang sibuk' | 'Kustom'
+  >('Keluar rumah');
   const [boostCustomLabel, setBoostCustomLabel] = useState('');
   const [boostIncreasePct, setBoostIncreasePct] = useState(40);
   const [boostDurationMin, setBoostDurationMin] = useState(120);
@@ -169,16 +224,8 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   const [boostCustomDurationInput, setBoostCustomDurationInput] = useState('45');
   const [boostCustomUnit, setBoostCustomUnit] = useState<'min' | 'hour'>('min');
   const [boostNowMs, setBoostNowMs] = useState(() => Date.now());
-
-  useEffect(() => {
-    if (!tempRiskBoost) return;
-    setBoostNowMs(Date.now());
-    const id = window.setInterval(() => setBoostNowMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [tempRiskBoost]);
-
-  const boostStatus = getTemporaryRiskBoostStatus(tempRiskBoost, boostNowMs);
-  const activeBoostPct = boostStatus.isActive && tempRiskBoost ? tempRiskBoost.increasePct : 0;
+  const [tempWindowMin, setTempWindowMin] = useState<60 | 720 | 1440>(1440);
+  const [justSavedEventMsg, setJustSavedEventMsg] = useState<string | null>(null);
 
   // Snapshot save form
   const [snapshotLabel, setSnapshotLabel] = useState('');
@@ -188,41 +235,96 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   // Educational disclosure
   const [showFormulaInfo, setShowFormulaInfo] = useState(false);
 
-  // Logs filter & inline edit
+  // Audio AI Risk Analysis
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [isAnalyzingAudio, setIsAnalyzingAudio] = useState(false);
+  const [audioError, setAudioError] = useState<string | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [audioAnalysis, setAudioAnalysis] = useState<RiskAudioAnalysis | null>(null);
+  const [audioAppliedMsg, setAudioAppliedMsg] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const cancelRecordingFlagRef = useRef(false);
+  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
+  const audioPreviewUrlRef = useRef<string | null>(null);
+
+  // Logs filter & inline edit (pure S, O, D)
   const [logScope, setLogScope] = useState<'selected' | 'all'>('all');
   const [editingLogId, setEditingLogId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
-  const [editK, setEditK] = useState('0');
-  const [editN, setEditN] = useState('1');
-  const [editM, setEditM] = useState('7');
-  const [editD, setEditD] = useState('7');
-  const [editLaplace, setEditLaplace] = useState(false);
+  const [editS, setEditS] = useState('7');
+  const [editO, setEditO] = useState('5');
+  const [editD, setEditD] = useState('5');
+  const [editSimOReductionPct, setEditSimOReductionPct] = useState(0);
+  const [editSimDReductionPct, setEditSimDReductionPct] = useState(0);
   const [editFailReason, setEditFailReason] = useState('');
   const [editSuccessReason, setEditSuccessReason] = useState('');
   const [confirmClearAll, setConfirmClearAll] = useState(false);
 
-  // Respond when user clicks "Cek Risiko" from a Habit card
+  useEffect(() => {
+    if (!justSavedEventMsg) return;
+    const id = window.setTimeout(() => setJustSavedEventMsg(null), 3200);
+    return () => window.clearTimeout(id);
+  }, [justSavedEventMsg]);
+
+  useEffect(() => {
+    if (!tempRiskBoost) return;
+    setBoostNowMs(Date.now());
+    const id = window.setInterval(() => setBoostNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [tempRiskBoost]);
+
+  useEffect(() => {
+    audioPreviewUrlRef.current = audioPreviewUrl;
+  }, [audioPreviewUrl]);
+
+  useEffect(() => {
+    if (!audioAppliedMsg) return;
+    const id = window.setTimeout(() => setAudioAppliedMsg(null), 4000);
+    return () => window.clearTimeout(id);
+  }, [audioAppliedMsg]);
+
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current !== null) {
+        window.clearInterval(recordTimerRef.current);
+      }
+      cancelRecordingFlagRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (audioPreviewUrlRef.current) {
+        URL.revokeObjectURL(audioPreviewUrlRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (initialHabitId && habits.some((h) => h.id === initialHabitId)) {
       setSourceMode('habit');
       setSelectedHabitId(initialHabitId);
-      setPeriodDays(7);
-      setProjectionMode('weekly');
       onClearInitialHabit?.();
     }
   }, [initialHabitId, habits, onClearInitialHabit]);
 
-  // Respond when user clicks "Cek Risiko" from a Goal card
   useEffect(() => {
     if (initialGoalId && goals.some((g) => g.id === initialGoalId)) {
       setSourceMode('goal');
       setSelectedGoalId(initialGoalId);
-      setProjectionMode('weekly');
       onClearInitialGoal?.();
     }
   }, [initialGoalId, goals, onClearInitialGoal]);
 
-  // Keep selected habit & goal valid if lists change
   useEffect(() => {
     if (habits.length === 0) {
       setSelectedHabitId('');
@@ -242,13 +344,6 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       setSelectedGoalId(goals[0].id);
     }
   }, [goals, selectedGoalId]);
-
-  // Reset goal_remaining projection when switching back to habit mode
-  useEffect(() => {
-    if (sourceMode === 'habit' && projectionMode === 'goal_remaining') {
-      setProjectionMode('weekly');
-    }
-  }, [sourceMode, projectionMode]);
 
   const selectedHabit = useMemo(
     () => habits.find((h) => h.id === selectedHabitId) || null,
@@ -280,142 +375,34 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     [selectedGoal, habits, todayKey]
   );
 
-  const counts = useMemo(() => {
-    if (sourceMode === 'goal') {
-      if (!selectedGoal) {
-        return {
-          scheduledCount: 0,
-          completedCount: 0,
-          missedCount: 0,
-          todayPendingExcluded: false,
-          linkedHabitCount: 0,
-        };
-      }
-      return computeGoalPeriodCounts(
-        selectedGoal,
-        habits,
-        periodDays,
-        new Date(),
-        includeIncompleteToday
-      );
-    }
-    if (!selectedHabit) {
-      return {
-        scheduledCount: 0,
-        completedCount: 0,
-        missedCount: 0,
-        todayPendingExcluded: false,
-        linkedHabitCount: 0,
-      };
-    }
-    const habitCounts = computeHabitPeriodCounts(
-      selectedHabit,
-      periodDays,
+  const habitStats = useMemo(() => {
+    if (sourceMode !== 'habit' || !selectedHabit) return null;
+    const stats = calculateHabitStats(
+      selectedHabit.completedDates,
       new Date(),
-      includeIncompleteToday
+      selectedHabit.frequency,
+      selectedHabit.scheduledDays
     );
-    return {
-      ...habitCounts,
-      linkedHabitCount: 1,
-    };
-  }, [sourceMode, selectedGoal, selectedHabit, habits, periodDays, includeIncompleteToday]);
+    return { stats, treeStage: getHabitTreeStage(stats.currentStreak) };
+  }, [sourceMode, selectedHabit]);
 
-  // Allow user to edit Percobaan (n) & Kegagalan (k) manually while keeping auto-fill
-  const [isManualCounts, setIsManualCounts] = useState(false);
-  const [manualNInput, setManualNInput] = useState(String(counts.scheduledCount));
-  const [manualKInput, setManualKInput] = useState(String(counts.missedCount));
+  const boostStatus = getTemporaryRiskBoostStatus(tempRiskBoost, boostNowMs);
+  const activeBoostPct = boostStatus.isActive && tempRiskBoost ? tempRiskBoost.increasePct : 0;
 
-  // Reset to auto-calculated counts whenever source, period, or today-toggle changes
-  useEffect(() => {
-    setIsManualCounts(false);
-    setManualNInput(String(counts.scheduledCount));
-    setManualKInput(String(counts.missedCount));
-  }, [
-    sourceMode,
-    selectedHabitId,
-    selectedGoalId,
-    periodDays,
-    includeIncompleteToday,
-    counts.scheduledCount,
-    counts.missedCount,
-  ]);
+  const effectiveORaw = useMemo(
+    () => (activeBoostPct > 0 ? applyTempBoostToOccurrence(fmeaO, activeBoostPct) : fmeaO),
+    [fmeaO, activeBoostPct]
+  );
+  const effectiveO = Math.max(1, Math.min(10, Math.round(effectiveORaw)));
 
-  const rawManualN = manualNInput === '' ? 0 : Number(manualNInput);
-  const rawManualK = manualKInput === '' ? 0 : Number(manualKInput);
-  const activeN = isManualCounts ? Math.max(0, Math.round(rawManualN || 0)) : counts.scheduledCount;
-  const isKExceedingN = isManualCounts && rawManualK > activeN;
-  const activeK = isManualCounts
-    ? Math.max(0, Math.min(activeN, Math.round(rawManualK || 0)))
-    : counts.missedCount;
-  const activeSuccessCount = Math.max(0, activeN - activeK);
-
-  // Auto-sync Laplace default whenever active n crosses < 10 / >= 10
-  const autoLaplace = shouldAutoEnableLaplace(activeN);
-  const [useLaplace, setUseLaplace] = useState<boolean>(autoLaplace);
-
-  useEffect(() => {
-    setUseLaplace(shouldAutoEnableLaplace(activeN));
-  }, [sourceMode, selectedHabitId, selectedGoalId, periodDays, includeIncompleteToday, activeN]);
-
-  const goalRemainingDays = selectedGoalProgress?.daysRemaining ?? 0;
-  const activeM = useMemo(() => {
-    if (projectionMode === 'daily') return 1;
-    if (projectionMode === 'weekly') return 7;
-    if (projectionMode === 'goal_remaining' && goalRemainingDays > 0) {
-      return goalRemainingDays;
-    }
-    return Math.max(1, Number(customMInput) || 1);
-  }, [projectionMode, customMInput, goalRemainingDays]);
-
-  const metrics = useMemo(
-    () =>
-      calculateRiskMetrics({
-        k: activeK,
-        n: activeN,
-        useLaplace,
-        m: activeM,
-        impactD,
-      }),
-    [activeK, activeN, useLaplace, activeM, impactD]
+  const fmeaNormal = useMemo(
+    () => calculateFMEAMetrics({ severity: fmeaS, occurrence: fmeaO, detection: fmeaD }),
+    [fmeaS, fmeaO, fmeaD]
   );
 
-  const effectiveP = useMemo(
-    () => (activeBoostPct > 0 ? applyTemporaryRiskBoost(metrics.pUsed, activeBoostPct) : metrics.pUsed),
-    [metrics.pUsed, activeBoostPct]
-  );
-  const effectivePRepeat = useMemo(
-    () => Math.max(0, Math.min(1, 1 - Math.pow(1 - effectiveP, metrics.m))),
-    [effectiveP, metrics.m]
-  );
-  const effectiveRiskScore = useMemo(
-    () => Number((effectivePRepeat * metrics.impactD).toFixed(2)),
-    [effectivePRepeat, metrics.impactD]
-  );
-  const effectiveCategory = useMemo(
-    () => getRiskCategory(effectiveRiskScore),
-    [effectiveRiskScore]
-  );
-
-  const simulation = useMemo(
-    () =>
-      calculateMitigationSimulation({
-        pUsed: effectiveP,
-        m: activeM,
-        impactD,
-        vulnReductionPct,
-        trialReductionPct,
-      }),
-    [effectiveP, activeM, impactD, vulnReductionPct, trialReductionPct]
-  );
-
-  const formulaLink = useMemo(
-    () =>
-      computeFormulaLinkMetrics({
-        pBase: metrics.pBase,
-        pUsed: effectiveP,
-        m: metrics.m,
-      }),
-    [metrics.pBase, effectiveP, metrics.m]
+  const fmeaEffective = useMemo(
+    () => calculateFMEAMetrics({ severity: fmeaS, occurrence: effectiveO, detection: fmeaD }),
+    [fmeaS, effectiveO, fmeaD]
   );
 
   const resolvedBoostDurationMin = useMemo(() => {
@@ -424,51 +411,105 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     return boostCustomUnit === 'hour' ? Math.min(720, raw * 60) : Math.min(720, raw);
   }, [boostIsCustomDuration, boostDurationMin, boostCustomDurationInput, boostCustomUnit]);
 
-  const previewBoostP = useMemo(
-    () => applyTemporaryRiskBoost(metrics.pUsed, boostIncreasePct),
-    [metrics.pUsed, boostIncreasePct]
+  const previewBoostORaw = useMemo(
+    () => applyTempBoostToOccurrence(fmeaO, boostIncreasePct),
+    [fmeaO, boostIncreasePct]
   );
-  const previewBoostScore = useMemo(() => {
-    const pRep = Math.max(0, Math.min(1, 1 - Math.pow(1 - previewBoostP, metrics.m)));
-    return Number((pRep * metrics.impactD).toFixed(2));
-  }, [previewBoostP, metrics.m, metrics.impactD]);
+  const previewBoostFmea = useMemo(
+    () =>
+      calculateFMEAMetrics({
+        severity: fmeaS,
+        occurrence: Math.round(previewBoostORaw),
+        detection: fmeaD,
+      }),
+    [fmeaS, previewBoostORaw, fmeaD]
+  );
 
-  const handleActivateBoost = () => {
-    if (!onActivateTempRiskBoost) return;
+  const todayTempEvents = useMemo(
+    () => tempRiskEvents.filter((e) => e.dateKey === todayKey),
+    [tempRiskEvents, todayKey]
+  );
+
+  const combinedFmea = useMemo(
+    () =>
+      computeCombinedFMEAWithTempEvents({
+        s: fmeaS,
+        oNormal: fmeaO,
+        d: fmeaD,
+        events: todayTempEvents,
+        windowMinutes: tempWindowMin,
+      }),
+    [fmeaS, fmeaO, fmeaD, todayTempEvents, tempWindowMin]
+  );
+
+  const simResult = useMemo(
+    () =>
+      calculateFMEAMitigation({
+        s: fmeaEffective.s,
+        o: fmeaEffective.o,
+        d: fmeaEffective.d,
+        oReductionPct,
+        dReductionPct,
+      }),
+    [fmeaEffective.s, fmeaEffective.o, fmeaEffective.d, oReductionPct, dReductionPct]
+  );
+
+  const activeSourceId = sourceMode === 'goal' ? selectedGoal?.id : selectedHabit?.id;
+  const activeSourceName =
+    sourceMode === 'goal'
+      ? selectedGoal?.title || 'Tujuan'
+      : selectedHabit?.name || 'Kebiasaan';
+
+  const buildCurrentBoostEvent = (): TemporaryRiskEvent => {
     const label =
       boostPresetLabel === 'Kustom'
         ? boostCustomLabel.trim() || 'Situasi Khusus'
         : boostPresetLabel;
-    const now = new Date();
-    const expires = new Date(now.getTime() + resolvedBoostDurationMin * 60_000);
-    onActivateTempRiskBoost({
-      id: `boost-${Date.now()}`,
+    return {
+      id: `tevt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      dateKey: todayKey,
       label,
       increasePct: boostIncreasePct,
       durationMinutes: resolvedBoostDurationMin,
+      sourceId: activeSourceId,
+      sourceName: activeSourceName,
+      createdAt: new Date().toISOString(),
+    };
+  };
+
+  const handleSaveTempEventOnly = () => {
+    if (!onAddTempRiskEvent) return;
+    const evt = buildCurrentBoostEvent();
+    onAddTempRiskEvent(evt);
+    setJustSavedEventMsg(
+      `Tersimpan: "${evt.label}" (+${evt.increasePct}%, ${formatBoostDurationID(evt.durationMinutes)})`
+    );
+    if (boostPresetLabel === 'Kustom') {
+      setBoostCustomLabel('');
+    }
+  };
+
+  const handleActivateBoost = () => {
+    if (!onActivateTempRiskBoost) return;
+    const evt = buildCurrentBoostEvent();
+    onAddTempRiskEvent?.(evt);
+    const now = new Date();
+    const expires = new Date(now.getTime() + evt.durationMinutes * 60_000);
+    onActivateTempRiskBoost({
+      id: `boost-${Date.now()}`,
+      label: evt.label,
+      increasePct: evt.increasePct,
+      durationMinutes: evt.durationMinutes,
       startedAt: now.toISOString(),
       expiresAt: expires.toISOString(),
     });
+    setJustSavedEventMsg(
+      `Aktif & tersimpan: "${evt.label}" (+${evt.increasePct}%, ${formatBoostDurationID(evt.durationMinutes)})`
+    );
+    if (boostPresetLabel === 'Kustom') {
+      setBoostCustomLabel('');
+    }
   };
-
-  const habitFormulaInfo = useMemo(() => {
-    if (sourceMode !== 'habit' || !selectedHabit) return null;
-    const stats = calculateHabitStats(
-      selectedHabit.completedDates,
-      new Date(),
-      selectedHabit.frequency,
-      selectedHabit.scheduledDays
-    );
-    const dailyProg = getHabitDailyProgress(selectedHabit, todayKey);
-    const treeStage = getHabitTreeStage(stats.currentStreak);
-    const circleProg = getHabitCircleProgress(
-      dailyProg.isDone,
-      stats.currentStreak,
-      selectedHabit.targetType === 'count' ? dailyProg.ratio : undefined
-    );
-    const nextStage = getNextTreeStageTarget(stats.currentStreak);
-    return { stats, dailyProg, treeStage, circleProg, nextStage };
-  }, [sourceMode, selectedHabit, todayKey]);
 
   const visibleLogs = useMemo(() => {
     if (logScope === 'selected') {
@@ -485,11 +526,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     return riskLogs;
   }, [riskLogs, logScope, sourceMode, selectedGoal, selectedHabit]);
 
-  const trendLogs = useMemo(
-    () => [...visibleLogs].reverse().slice(-10),
-    [visibleLogs]
-  );
-
+  const trendLogs = useMemo(() => [...visibleLogs].reverse().slice(-10), [visibleLogs]);
   const topFailureReasons = useMemo(
     () => getTopReasons(visibleLogs, 'failureReason', 3),
     [visibleLogs]
@@ -499,66 +536,68 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     [visibleLogs]
   );
 
-  const activeSourceName =
-    sourceMode === 'goal'
-      ? selectedGoal?.title || 'Tujuan'
-      : selectedHabit?.name || 'Kebiasaan';
-
   const handleSaveSnapshot = () => {
+    const hasTempEvents = todayTempEvents.length > 0;
+    const targetFmea = hasTempEvents ? combinedFmea.fmeaFinal : fmeaEffective;
+    const approxProb = targetFmea.o / 10;
+
+    const commonFields: Omit<HabitRiskLogEntry, 'id' | 'habitId' | 'habitName' | 'goalId' | 'goalTitle'> = {
+      label: snapshotLabel.trim() || undefined,
+      date: new Date().toISOString(),
+      periodDays: 7,
+      k: 0,
+      n: 0,
+      useLaplace: false,
+      m: 1,
+      impactD: targetFmea.s,
+      pBase: approxProb,
+      pLaplace: approxProb,
+      pUsed: approxProb,
+      pRepeat: approxProb,
+      riskScore: Number((targetFmea.rpn / 100).toFixed(2)),
+      category: targetFmea.rpnCategory,
+      fmeaS: targetFmea.s,
+      fmeaO: targetFmea.o,
+      fmeaD: targetFmea.d,
+      rpn: targetFmea.rpn,
+      actionPriority: targetFmea.ap,
+      failureReason: failureReason.trim() || undefined,
+      successReason: successReason.trim() || undefined,
+      ...(hasTempEvents
+        ? {
+            tempEventsCount: todayTempEvents.length,
+            tempTotalMinutes: combinedFmea.totalEventMinutes,
+            tempWindowMinutes: tempWindowMin,
+            tempEventsSummary: todayTempEvents
+              .map((e) => `${e.label} (+${e.increasePct}%, ${e.durationMinutes} mnt)`)
+              .join('; '),
+          }
+        : {}),
+    };
+
     if (sourceMode === 'goal') {
       if (!selectedGoal) return;
-      const entry: HabitRiskLogEntry = {
+      onSaveLog({
         id: `risk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         habitId: `goal:${selectedGoal.id}`,
         habitName: selectedGoal.title,
         goalId: selectedGoal.id,
         goalTitle: selectedGoal.title,
-        label: snapshotLabel.trim() || undefined,
-        date: new Date().toISOString(),
-        periodDays,
-        k: metrics.k,
-        n: metrics.n,
-        useLaplace,
-        m: metrics.m,
-        impactD: metrics.impactD,
-        pBase: metrics.pBase,
-        pLaplace: metrics.pLaplace,
-        pUsed: metrics.pUsed,
-        pRepeat: metrics.pRepeat,
-        riskScore: metrics.riskScore,
-        category: metrics.category,
-        failureReason: failureReason.trim() || undefined,
-        successReason: successReason.trim() || undefined,
-      };
-      onSaveLog(entry);
+        ...commonFields,
+      });
     } else {
       if (!selectedHabit) return;
       const taggedGoal = goals.find((g) => g.id === linkedGoalTagId);
-      const entry: HabitRiskLogEntry = {
+      onSaveLog({
         id: `risk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         habitId: selectedHabit.id,
         habitName: selectedHabit.name,
         goalId: taggedGoal?.id,
         goalTitle: taggedGoal?.title,
-        label: snapshotLabel.trim() || undefined,
-        date: new Date().toISOString(),
-        periodDays,
-        k: metrics.k,
-        n: metrics.n,
-        useLaplace,
-        m: metrics.m,
-        impactD: metrics.impactD,
-        pBase: metrics.pBase,
-        pLaplace: metrics.pLaplace,
-        pUsed: metrics.pUsed,
-        pRepeat: metrics.pRepeat,
-        riskScore: metrics.riskScore,
-        category: metrics.category,
-        failureReason: failureReason.trim() || undefined,
-        successReason: successReason.trim() || undefined,
-      };
-      onSaveLog(entry);
+        ...commonFields,
+      });
     }
+
     setSnapshotLabel('');
     setFailureReason('');
     setSuccessReason('');
@@ -567,31 +606,231 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   const startEditLog = (log: HabitRiskLogEntry) => {
     setEditingLogId(log.id);
     setEditLabel(log.label || '');
-    setEditK(String(log.k));
-    setEditN(String(log.n));
-    setEditM(String(log.m));
-    setEditD(String(log.impactD));
-    setEditLaplace(log.useLaplace);
+    setEditS(String(log.fmeaS ?? log.impactD));
+    setEditO(String(log.fmeaO ?? 5));
+    setEditD(String(log.fmeaD ?? 5));
+    setEditSimOReductionPct(log.simOReductionPct ?? 0);
+    setEditSimDReductionPct(log.simDReductionPct ?? 0);
     setEditFailReason(log.failureReason || '');
     setEditSuccessReason(log.successReason || '');
   };
 
   const commitEditLog = (logId: string) => {
-    const parsedN = Math.max(0, Number(editN) || 0);
-    const parsedK = Math.max(0, Math.min(parsedN, Number(editK) || 0));
-    const parsedM = Math.max(1, Number(editM) || 1);
-    const parsedD = Math.max(1, Math.min(10, Number(editD) || 1));
+    const s = Math.max(1, Math.min(10, Number(editS) || 1));
+    const o = Math.max(1, Math.min(10, Number(editO) || 1));
+    const d = Math.max(1, Math.min(10, Number(editD) || 1));
     onUpdateLog(logId, {
       label: editLabel,
-      k: parsedK,
-      n: parsedN,
-      m: parsedM,
-      impactD: parsedD,
-      useLaplace: editLaplace,
+      impactD: s,
+      fmeaS: s,
+      fmeaO: o,
+      fmeaD: d,
+      simOReductionPct: editSimOReductionPct,
+      simDReductionPct: editSimDReductionPct,
       failureReason: editFailReason,
       successReason: editSuccessReason,
     });
     setEditingLogId(null);
+  };
+
+  const stopMediaTracks = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  const setNewAudioPreview = (blob: Blob | null) => {
+    setAudioPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return blob ? URL.createObjectURL(blob) : null;
+    });
+  };
+
+  const analyzeAudioBlob = async (blob: Blob, rawMime?: string) => {
+    setAudioError(null);
+    setAudioAppliedMsg(null);
+    if (blob.size === 0) {
+      setAudioError('Rekaman audio kosong. Coba rekam ulang dan bicara lebih dekat ke mikrofon.');
+      return;
+    }
+    if (blob.size > 9 * 1024 * 1024) {
+      setAudioError('Ukuran audio terlalu besar (maks. 9 MB). Coba rekam sekitar 1–3 menit.');
+      return;
+    }
+
+    setNewAudioPreview(blob);
+    setIsAnalyzingAudio(true);
+    try {
+      const audioBase64 = await blobToBase64(blob);
+      const mimeType = normalizeAudioMimeType(rawMime || blob.type);
+      const response = await fetch('/api/ai/risk-audio', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          audioBase64,
+          mimeType,
+          contextName: activeSourceName,
+          contextType: sourceMode,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        analysis?: RiskAudioAnalysis;
+        error?: string;
+      };
+      if (!response.ok || !data.analysis) {
+        throw new Error(data.error || 'AI gagal menganalisa rekaman audio. Coba ulangi sebentar lagi.');
+      }
+      setAudioAnalysis(data.analysis);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi layanan analisa audio AI.';
+      setAudioError(msg);
+    } finally {
+      setIsAnalyzingAudio(false);
+    }
+  };
+
+  const startAudioRecording = async () => {
+    setAudioError(null);
+    setAudioAppliedMsg(null);
+    if (
+      typeof window === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setAudioError(
+        'Browser ini belum mendukung perekaman suara langsung. Gunakan tombol Unggah Audio sebagai alternatif.'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      cancelRecordingFlagRef.current = false;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      const recorder = supportedType
+        ? new MediaRecorder(stream, { mimeType: supportedType })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || supportedType || 'audio/webm';
+        stopMediaTracks();
+        setIsRecordingAudio(false);
+        setRecordingSeconds(0);
+        if (cancelRecordingFlagRef.current) {
+          audioChunksRef.current = [];
+          return;
+        }
+        const blob = new Blob(audioChunksRef.current, { type: normalizeAudioMimeType(mime) });
+        audioChunksRef.current = [];
+        void analyzeAudioBlob(blob, mime);
+      };
+
+      recorder.onerror = () => {
+        stopMediaTracks();
+        setIsRecordingAudio(false);
+        setRecordingSeconds(0);
+        setAudioError('Perekaman terhenti karena gangguan mikrofon. Coba lagi.');
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingAudio(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= 180) {
+            cancelRecordingFlagRef.current = false;
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+              mediaRecorderRef.current.stop();
+            }
+          }
+          return next;
+        });
+      }, 1000);
+    } catch {
+      stopMediaTracks();
+      setIsRecordingAudio(false);
+      setAudioError(
+        'Izin mikrofon ditolak atau tidak tersedia. Izinkan mikrofon di browser atau gunakan Unggah Audio.'
+      );
+    }
+  };
+
+  const stopAndAnalyzeRecording = () => {
+    cancelRecordingFlagRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopMediaTracks();
+      setIsRecordingAudio(false);
+    }
+  };
+
+  const cancelAudioRecording = () => {
+    cancelRecordingFlagRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopMediaTracks();
+      setIsRecordingAudio(false);
+      setRecordingSeconds(0);
+    }
+  };
+
+  const handleAudioFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.type && !file.type.startsWith('audio/')) {
+      setAudioError('Pilih file audio yang valid (mis. .mp3, .wav, .m4a, .webm, .ogg).');
+      return;
+    }
+    void analyzeAudioBlob(file, file.type || 'audio/webm');
+  };
+
+  const applyAudioAnalysisToEvaluation = () => {
+    if (!audioAnalysis) return;
+    setFmeaS(audioAnalysis.severity);
+    setFmeaO(audioAnalysis.occurrence);
+    setFmeaD(audioAnalysis.detection);
+    if (audioAnalysis.failureReasons) {
+      setFailureReason(audioAnalysis.failureReasons);
+    }
+    if (audioAnalysis.successReasons) {
+      setSuccessReason(audioAnalysis.successReasons);
+    }
+    setAudioAppliedMsg(
+      'Skor S, O, D dan catatan diterapkan! Cek hasil RPN/AP lalu tekan Simpan Snapshot.'
+    );
+  };
+
+  const clearAudioAnalysis = () => {
+    setAudioAnalysis(null);
+    setAudioError(null);
+    setAudioAppliedMsg(null);
+    setNewAudioPreview(null);
   };
 
   const handleExportCSV = () => {
@@ -601,16 +840,15 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       'Sumber',
       'Tujuan',
       'Label',
-      'Periode (hari)',
-      'k (kegagalan)',
-      'n (percobaan)',
-      'Laplace',
-      'p (%)',
-      'm (proyeksi)',
-      'P_ulang (%)',
-      'Dampak D',
-      'Skor R',
-      'Kategori',
+      'S (Keparahan)',
+      'O (Kemungkinan)',
+      'D (Deteksi)',
+      'RPN (S×O×D)',
+      'Kategori RPN',
+      'AP (Prioritas)',
+      'Kejadian Sementara',
+      'Durasi Sementara (mnt)',
+      'Ringkasan Kejadian',
       'Alasan Terlewat',
       'Alasan Berhasil',
     ];
@@ -621,16 +859,15 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
         l.habitName,
         l.goalTitle || '',
         l.label || '',
-        l.periodDays,
-        l.k,
-        l.n,
-        l.useLaplace ? 'Ya' : 'Tidak',
-        (l.pUsed * 100).toFixed(1),
-        l.m,
-        (l.pRepeat * 100).toFixed(1),
-        l.impactD,
-        l.riskScore.toFixed(2),
+        l.fmeaS ?? l.impactD,
+        l.fmeaO ?? '',
+        l.fmeaD ?? '',
+        l.rpn ?? '',
         l.category,
+        l.actionPriority ?? '',
+        l.tempEventsCount || 0,
+        l.tempTotalMinutes || 0,
+        l.tempEventsSummary || '',
         l.failureReason || '',
         l.successReason || '',
       ]
@@ -642,7 +879,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'evaluasi-risiko-kebiasaan-tujuan.csv';
+    a.download = 'evaluasi-risiko-rpn-ap.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -653,27 +890,25 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
         <div className="w-12 h-12 rounded-2xl bg-[#DE4C3A]/10 text-[#DE4C3A] flex items-center justify-center mx-auto">
           <AlertCircle className="w-6 h-6" />
         </div>
-        <div className="space-y-1">
-          <h2 className="text-base font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-            Belum ada kebiasaan atau tujuan untuk dianalisis
-          </h2>
-          <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] max-w-md mx-auto leading-relaxed">
-            Tambahkan minimal satu kebiasaan atau tujuan terlebih dahulu agar BelajarKu dapat
-            menghitung peluang kegagalan dan skor risikonya.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
+        <h3 className="text-base font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+          Belum Ada Kebiasaan atau Tujuan
+        </h3>
+        <p className="text-xs sm:text-sm text-[#6B7280] dark:text-[#9CA3AF] max-w-md mx-auto">
+          Tambahkan kebiasaan atau tujuan terlebih dahulu agar Anda dapat menilai risikonya dengan
+          rumus <strong>RPN + AP</strong>.
+        </p>
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
           <button
             type="button"
             onClick={onGoToHabits}
-            className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl bg-[#DE4C3A] text-white text-xs sm:text-sm font-semibold hover:bg-[#C93F2E] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#DE4C3A] text-white text-xs font-semibold hover:bg-[#C93F2E] transition-colors cursor-pointer"
           >
             Buka Daftar Kebiasaan
           </button>
           <button
             type="button"
             onClick={onGoToGoals}
-            className="inline-flex items-center justify-center px-4 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] text-xs sm:text-sm font-semibold hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] text-xs font-semibold text-[#374151] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] transition-colors cursor-pointer"
           >
             Buka Tujuan
           </button>
@@ -682,154 +917,92 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     );
   }
 
-  const baseStyle = CATEGORY_STYLE[effectiveCategory];
-  const simStyle = CATEGORY_STYLE[simulation.newCategory];
-  const maxBarScore = 10;
+  const baseStyle = CATEGORY_STYLE[fmeaEffective.rpnCategory];
+  const simStyle = CATEGORY_STYLE[simResult.newFmea.rpnCategory];
+  const windowLabel =
+    tempWindowMin === 60 ? '1 jam' : tempWindowMin === 720 ? '12 jam' : '24 jam';
 
   return (
     <div className="space-y-5">
-      {/* 1. Source (Kebiasaan / Tujuan) & Period Card */}
-      <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-4">
-        {/* Source Mode Switcher */}
+      {/* 1. Source Selector (Kebiasaan / Tujuan) */}
+      <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <span className="text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-            Sumber Analisis Risiko
+            Pilih yang Ingin Dinilai
           </span>
-          <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B]">
+          <div className="inline-flex rounded-xl bg-[#F2F3F5] dark:bg-[#26282C] p-1 gap-0.5">
             <button
               type="button"
               onClick={() => setSourceMode('habit')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              disabled={habits.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
                 sourceMode === 'habit'
                   ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
                   : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
               }`}
             >
-              <Flame className={`w-3.5 h-3.5 ${sourceMode === 'habit' ? 'text-[#DE4C3A]' : ''}`} />
+              <Flame className="w-3.5 h-3.5" />
               <span>Kebiasaan ({habits.length})</span>
             </button>
             <button
               type="button"
               onClick={() => setSourceMode('goal')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              disabled={goals.length === 0}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
                 sourceMode === 'goal'
                   ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
                   : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
               }`}
             >
-              <Target className={`w-3.5 h-3.5 ${sourceMode === 'goal' ? 'text-[#DE4C3A]' : ''}`} />
+              <Target className="w-3.5 h-3.5" />
               <span>Tujuan ({goals.length})</span>
             </button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] gap-4 items-end">
-          <div className="space-y-1.5">
-            <label
-              htmlFor="risk-source-select"
-              className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]"
-            >
-              {sourceMode === 'goal'
-                ? 'Pilih Tujuan yang Dianalisis'
-                : 'Pilih Kebiasaan yang Dianalisis'}
-            </label>
-            {sourceMode === 'goal' ? (
-              goals.length > 0 ? (
-                <select
-                  id="risk-source-select"
-                  value={selectedGoalId}
-                  onChange={(e) => setSelectedGoalId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] focus:outline-none focus:border-[#DE4C3A]"
-                >
-                  {goals.map((g) => (
-                    <option key={g.id} value={g.id}>
-                      {g.title} ({g.linkedHabitIds.length} kebiasaan)
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-dashed border-[#D1D5DB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A]">
-                  <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                    Belum ada tujuan dibuat.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onGoToGoals}
-                    className="text-xs font-semibold text-[#DE4C3A] hover:underline cursor-pointer shrink-0"
-                  >
-                    Buat Tujuan
-                  </button>
-                </div>
-              )
-            ) : habits.length > 0 ? (
-              <select
-                id="risk-source-select"
-                value={selectedHabitId}
-                onChange={(e) => setSelectedHabitId(e.target.value)}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] focus:outline-none focus:border-[#DE4C3A]"
-              >
-                {habits.map((h) => (
+        <div className="space-y-1">
+          <label
+            htmlFor="risk-source-select"
+            className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]"
+          >
+            {sourceMode === 'goal' ? 'Tujuan' : 'Kebiasaan'}
+          </label>
+          <select
+            id="risk-source-select"
+            value={sourceMode === 'goal' ? selectedGoalId : selectedHabitId}
+            onChange={(e) =>
+              sourceMode === 'goal'
+                ? setSelectedGoalId(e.target.value)
+                : setSelectedHabitId(e.target.value)
+            }
+            className="w-full px-3 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-sm font-medium text-[#1F2329] dark:text-[#F3F4F6] focus:outline-none focus:border-[#DE4C3A]"
+          >
+            {sourceMode === 'goal'
+              ? goals.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.title}
+                  </option>
+                ))
+              : habits.map((h) => (
                   <option key={h.id} value={h.id}>
-                    {h.name} ({h.category})
+                    {h.name}
                   </option>
                 ))}
-              </select>
-            ) : (
-              <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-dashed border-[#D1D5DB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A]">
-                <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                  Belum ada kebiasaan dibuat.
-                </span>
-                <button
-                  type="button"
-                  onClick={onGoToHabits}
-                  className="text-xs font-semibold text-[#DE4C3A] hover:underline cursor-pointer shrink-0"
-                >
-                  Buat Kebiasaan
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="space-y-1.5">
-            <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-              Periode Data Historis
-            </span>
-            <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#EAECEF] dark:bg-[#24262B]">
-              {PERIOD_OPTIONS.map((days) => (
-                <button
-                  key={days}
-                  type="button"
-                  onClick={() => setPeriodDays(days)}
-                  className={`py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    periodDays === days
-                      ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
-                      : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
-                  }`}
-                >
-                  {days} Hari
-                </button>
-              ))}
-            </div>
-          </div>
+          </select>
         </div>
 
-        {/* Linked Goal context banner */}
+        {/* Compact Status Line (no n/k counting) */}
         {sourceMode === 'goal' && selectedGoal && selectedGoalProgress && (
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F8FAFC] dark:bg-[#18191A] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[#374151] dark:text-[#D1D5DB] tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] px-3 py-2 text-xs text-[#4B5563] dark:text-[#D1D5DB]">
+            <span className="inline-flex items-center gap-1.5">
               <Target className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
-              <span className="font-semibold">Progres {selectedGoalProgress.percent}%</span>
-              <span className="text-[#9CA3AF]">·</span>
               <span>
-                {selectedGoalProgress.linkedHabits.length} kebiasaan terhubung
-              </span>
-              <span className="text-[#9CA3AF]">·</span>
-              <span>
+                Progres <strong>{selectedGoalProgress.percent}%</strong>
                 {selectedGoalProgress.daysRemaining > 0
-                  ? `${selectedGoalProgress.daysRemaining} hari tersisa`
-                  : selectedGoalProgress.statusLabel}
+                  ? ` · ${selectedGoalProgress.daysRemaining} hari tersisa`
+                  : ''}
               </span>
-            </div>
+            </span>
             <button
               type="button"
               onClick={onGoToGoals}
@@ -840,245 +1013,33 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
           </div>
         )}
 
-        {sourceMode === 'habit' && habitFormulaInfo && (
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3 space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-                Terhubung ke Rumus Kebiasaan
-              </span>
-              <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-                {habitFormulaInfo.treeStage} · {habitFormulaInfo.circleProg.label}
-              </span>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] tabular-nums">
-              <div className="rounded-lg border border-[#EAECEF] dark:border-[#2A2C31] bg-white dark:bg-[#1E1F22] px-2.5 py-2">
-                <p className="text-[#6B7280] dark:text-[#9CA3AF]">Streak Aktif</p>
-                <p className="font-bold text-[#1F2329] dark:text-[#F3F4F6] mt-0.5">
-                  {habitFormulaInfo.stats.currentStreak} hari
-                  <span className="font-normal text-[#9CA3AF]">
-                    {' '}/ {habitFormulaInfo.stats.bestStreak}
-                  </span>
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#EAECEF] dark:border-[#2A2C31] bg-white dark:bg-[#1E1F22] px-2.5 py-2">
-                <p className="text-[#6B7280] dark:text-[#9CA3AF]">
-                  {isManualCounts ? 'Konsistensi (Manual)' : `Konsistensi ${periodDays} Hari`}
-                </p>
-                <p className="font-bold text-[#1F2329] dark:text-[#F3F4F6] mt-0.5">
-                  {activeN > 0 ? Math.round((activeSuccessCount / activeN) * 100) : 0}%
-                  <span className="font-normal text-[#9CA3AF]">
-                    {' '}({activeSuccessCount}/{activeN})
-                  </span>
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#EAECEF] dark:border-[#2A2C31] bg-white dark:bg-[#1E1F22] px-2.5 py-2">
-                <p className="text-[#6B7280] dark:text-[#9CA3AF]">
-                  Peluang Berhasil (1 − p)
-                </p>
-                <p className="font-bold text-emerald-700 dark:text-emerald-300 mt-0.5">
-                  {formatPercentID(formulaLink.singleSuccessProb)}
-                </p>
-              </div>
-              <div className="rounded-lg border border-[#EAECEF] dark:border-[#2A2C31] bg-white dark:bg-[#1E1F22] px-2.5 py-2">
-                <p className="text-[#6B7280] dark:text-[#9CA3AF]">Peluang Streak Aman</p>
-                <p className="font-bold text-[#1E3A5F] dark:text-sky-300 mt-0.5">
-                  {formatPercentID(formulaLink.streakSurvivalProb)} ({metrics.m}×)
-                </p>
-              </div>
-            </div>
-            {habitFormulaInfo.nextStage && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                <span>
-                  Target tahap berikutnya: <strong>{habitFormulaInfo.nextStage.nextLabel}</strong>{' '}
-                  (+{habitFormulaInfo.nextStage.daysNeeded} hari beruntun)
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProjectionMode('custom');
-                    setCustomMInput(String(habitFormulaInfo.nextStage!.daysNeeded));
-                  }}
-                  className="font-semibold text-[#1E3A5F] dark:text-sky-300 hover:underline cursor-pointer"
-                >
-                  Hitung risiko m={habitFormulaInfo.nextStage.daysNeeded}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-
-        {sourceMode === 'habit' && matchingGoalsForHabit.length > 0 && (
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F8FAFC] dark:bg-[#18191A] px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-1.5 text-[#374151] dark:text-[#D1D5DB] min-w-0">
-              <Target className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
-              <span className="truncate">
-                Terhubung ke tujuan:{' '}
-                <strong>{matchingGoalsForHabit.map((g) => g.title).join(', ')}</strong>
-              </span>
-            </div>
-            {matchingGoalsForHabit.length > 1 ? (
-              <select
-                value={linkedGoalTagId}
-                onChange={(e) => setLinkedGoalTagId(e.target.value)}
-                aria-label="Kaitkan snapshot ke tujuan"
-                className="px-2 py-1 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[11px] text-[#1F2329] dark:text-[#F3F4F6]"
-              >
-                <option value="">Tanpa label tujuan</option>
-                {matchingGoalsForHabit.map((g) => (
-                  <option key={g.id} value={g.id}>
-                    {g.title}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setSourceMode('goal');
-                  setSelectedGoalId(matchingGoalsForHabit[0].id);
-                }}
-                className="text-[11px] font-semibold text-[#DE4C3A] hover:underline cursor-pointer shrink-0"
-              >
-                Analisis Tujuan
-              </button>
-            )}
-          </div>
-        )}
-
-        {/* Editable Percobaan (n), auto Berhasil, editable Kegagalan (k) */}
-        <div className="grid grid-cols-3 gap-2.5 pt-1">
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] p-3 focus-within:border-[#DE4C3A] transition-colors">
-            <label
-              htmlFor="risk-input-n"
-              className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]"
-            >
-              Percobaan (n)
-            </label>
-            <input
-              id="risk-input-n"
-              type="text"
-              inputMode="numeric"
-              value={isManualCounts ? manualNInput : String(counts.scheduledCount)}
-              onChange={(e) => {
-                const cleaned = sanitizeNumericInput(e.target.value);
-                if (!isManualCounts) {
-                  setIsManualCounts(true);
-                  setManualKInput(String(counts.missedCount));
-                }
-                setManualNInput(cleaned);
-              }}
-              placeholder="0"
-              className="w-full bg-transparent text-lg sm:text-xl font-bold text-[#1F2329] dark:text-[#F3F4F6] tabular-nums mt-0.5 focus:outline-none"
-            />
-          </div>
-
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3">
-            <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">Berhasil</p>
-            <p className="text-lg sm:text-xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
-              {activeSuccessCount}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] p-3 focus-within:border-[#DE4C3A] transition-colors">
-            <label
-              htmlFor="risk-input-k"
-              className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]"
-            >
-              Kegagalan (k)
-            </label>
-            <input
-              id="risk-input-k"
-              type="text"
-              inputMode="numeric"
-              value={isManualCounts ? manualKInput : String(counts.missedCount)}
-              onChange={(e) => {
-                const cleaned = sanitizeNumericInput(e.target.value);
-                if (!isManualCounts) {
-                  setIsManualCounts(true);
-                  setManualNInput(String(counts.scheduledCount));
-                }
-                setManualKInput(cleaned);
-              }}
-              placeholder="0"
-              className="w-full bg-transparent text-lg sm:text-xl font-bold text-[#DE4C3A] tabular-nums mt-0.5 focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-          <span>
-            {isManualCounts
-              ? 'Nilai percobaan & kegagalan sedang diisi manual.'
-              : sourceMode === 'goal'
-              ? 'Gabungan otomatis dari semua kebiasaan tujuan — ketuk angka untuk ubah sendiri.'
-              : 'Terisi otomatis dari kebiasaan — ketuk angka untuk ubah sendiri.'}
-          </span>
-          {isManualCounts && (
-            <button
-              type="button"
-              onClick={() => {
-                setIsManualCounts(false);
-                setManualNInput(String(counts.scheduledCount));
-                setManualKInput(String(counts.missedCount));
-              }}
-              className="font-semibold text-[#DE4C3A] hover:underline cursor-pointer"
-            >
-              {sourceMode === 'goal' ? 'Ambil dari Tujuan' : 'Ambil dari Kebiasaan'}
-            </button>
-          )}
-        </div>
-
-        {isKExceedingN && (
-          <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl px-3 py-2">
-            Nilai kegagalan (k) tidak boleh melebihi percobaan (n). Perhitungan otomatis membatasi k
-            = {activeN}.
-          </p>
-        )}
-
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 border-t border-[#F0F1F4] dark:border-[#2A2C31]">
-          <label className="inline-flex items-center gap-2 text-xs text-[#4B5563] dark:text-[#D1D5DB] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={includeIncompleteToday}
-              onChange={(e) => setIncludeIncompleteToday(e.target.checked)}
-              className="w-4 h-4 rounded accent-[#DE4C3A] cursor-pointer"
-            />
-            <span>Ikutkan hari ini yang belum dicentang sebagai kegagalan</span>
-          </label>
-
-          <label className="inline-flex items-center gap-2 text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={useLaplace}
-              onChange={(e) => setUseLaplace(e.target.checked)}
-              className="w-4 h-4 rounded accent-emerald-600 cursor-pointer"
-            />
-            <span>
-              Koreksi Laplace{' '}
-              <span className="text-[11px] font-normal text-[#6B7280] dark:text-[#9CA3AF]">
-                {autoLaplace ? '(otomatis aktif karena n < 10)' : '(opsional)'}
+        {sourceMode === 'habit' && habitStats && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#EAECEF] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] px-3 py-2 text-xs text-[#4B5563] dark:text-[#D1D5DB]">
+            <span className="inline-flex items-center gap-1.5">
+              <Flame className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
+              <span>
+                Streak <strong>{habitStats.stats.currentStreak} hari</strong> ·{' '}
+                {habitStats.treeStage}
               </span>
             </span>
-          </label>
-        </div>
-
-        {activeN === 0 && (
-          <p className="text-xs text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl px-3 py-2">
-            Belum ada data percobaan. Isi <strong>Percobaan (n)</strong> secara manual di atas, atau
-            pilih periode lebih panjang (14 / 30 hari).
-          </p>
+            {matchingGoalsForHabit.length > 0 && (
+              <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                Tujuan: {matchingGoalsForHabit.map((g) => g.title).join(', ')}
+              </span>
+            )}
+          </div>
         )}
       </section>
 
-      {/* 2. Projection & Risk Score Card */}
+      {/* 2. Pure FMEA Assessment Card: S × O × D = RPN + AP */}
       <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-              Proyeksi Ke Depan &amp; Skor Risiko
+              Penilaian Risiko (RPN + AP)
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
-              Perkirakan peluang minimal 1× terlewat pada percobaan berikutnya dan bobot dampaknya.
+              Nilai langsung 3 faktor (skala 1–10) tanpa perlu menghitung percobaan di lapangan.
             </p>
           </div>
           <button
@@ -1092,164 +1053,494 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
         </div>
 
         {showFormulaInfo && (
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F8FAFC] dark:bg-[#18191A] p-4 space-y-3">
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F8FAFC] dark:bg-[#18191A] p-4 space-y-3 overflow-x-auto">
             <AssistantMarkdown
-              content={`### 1. Konsistensi & Peluang Dasar
-$$\\text{Konsistensi} = \\frac{n - k}{n}$$
-$$p_{\\text{dasar}} = \\frac{k}{n} = 1 - \\text{Konsistensi}$$
-Peluang gagal murni dari rumus kebiasaan ($k$ = kegagalan, $n$ = percobaan).
-
-### 2. Koreksi Sampel Kecil (Aturan Laplace)
-$$p_{\\text{laplace}} = \\frac{k + 1}{n + 2}$$
-Otomatis aktif saat data masih sedikit ($n < 10$) agar hasil tidak langsung ekstrem $0\\%$ atau $100\\%$.
-
-### 3. Peluang Streak Aman vs Putus
-$$P_{\\text{aman}} = (1 - p)^m$$
-$$P_{\\text{ulang}} = 1 - (1 - p)^m$$
-- $P_{\\text{aman}}$: peluang berhasil beruntun tanpa putus selama $m$ jadwal ke depan.
-- $P_{\\text{ulang}}$: kebalikannya, yaitu peluang minimal $1\\times$ terlewat dalam $m$ jadwal ke depan.
-
-### 4. Skor Risiko ($R$)
-$$R = P_{\\text{ulang}} \\times D$$
-Dengan $D$ = tingkat dampak ($1\\text{–}10$).
-
-| Kategori | Rentang Skor $R$ |
+              content={`### Daftar Simbol
+| Simbol | Arti |
 | :--- | :--- |
-| **Rendah** | $< 3{,}00$ |
-| **Sedang** | $3{,}00 - 5{,}99$ |
-| **Tinggi** | $\\ge 6{,}00$ |`}
+| $S$ | **Severity (Keparahan / Dampak)** jika terjadi ($1\\text{–}10$) |
+| $O$ | **Occurrence (Kemungkinan Terjadi)** seberapa sering muncul ($1\\text{–}10$) |
+| $D$ | **Detection (Kesulitan Deteksi)** sebelum terjadi ($1\\text{–}10$) |
+| $\\text{RPN}$ | **Risk Priority Number** — angka gabungan risiko ($1\\text{–}1.000$) |
+| **AP** | **Action Priority** — prioritas tindakan standar AIAG–VDA (**H / M / L**) |
+
+---
+
+### 1. Rumus Utama: RPN + AP
+$$\\text{RPN} = S \\times O \\times D$$
+Makin **kecil** nilainya, makin aman dan terkendali.
+
+| Kategori RPN | Rentang Nilai | Arti |
+| :--- | :--- | :--- |
+| **Rendah** | $< 100$ | Terkendali — cukup dipantau rutin |
+| **Sedang** | $100 - 199$ | Perlu perhatian & perbaikan pencegahan |
+| **Tinggi** | $\\ge 200$ | Risiko besar — prioritaskan tindakan |
+
+---
+
+### 2. Skala Keparahan / Dampak ($S$, $1\\text{–}10$)
+| $S$ | Tingkat | Keterangan / Dampak |
+| :--- | :--- | :--- |
+| $1$ | Tidak terasa | Hampir tidak ada akibat jika terlewat sekali |
+| $2$ | Sangat ringan | Sedikit mengganggu ritme, mudah ditutup hari ini |
+| $3$ | Ringan | Fokus turun sebentar, target harian tetap aman |
+| $4$ | Agak rendah | Mengurangi progres kecil pada target minggu ini |
+| $5$ | Sedang | Mulai menghambat konsistensi atau perlu kerja ekstra |
+| $6$ | Cukup berat | Progres mundur jelas, risiko mengulang keesokan hari |
+| $7$ | Berat | Mengganggu target penting atau merusak *streak* utama |
+| $8$ | Sangat berat | Berdampak besar pada tujuan utama minggu ini |
+| $9$ | Kritis | Konsekuensi serius pada komitmen / keselamatan |
+| $10$ | Maksimal | Dampak paling fatal pada keselamatan atau tujuan utama |
+
+### 3. Skala Kemungkinan Terjadi ($O$, $1\\text{–}10$)
+| $O$ | Tingkat | Keterangan |
+| :--- | :--- | :--- |
+| $1$ | Hampir tidak pernah | Sangat langka terjadi |
+| $2$ | Sangat jarang | Sesekali muncul dalam waktu lama |
+| $3$ | Jarang | Kadang terjadi tapi tidak berpola |
+| $4$ | Agak rendah | Terjadi beberapa kali saat kondisi lelah/ramai |
+| $5$ | Sedang rendah | Cukup mungkin terjadi tanpa antisipasi |
+| $6$ | Sedang | Lumayan sering muncul dalam rutinitas |
+| $7$ | Cukup tinggi | Sering muncul bila fokus terpecah |
+| $8$ | Tinggi | Hampir rutin muncul pada situasi tertentu |
+| $9$ | Sangat tinggi | Sangat sering terjadi dan sulit dihindari |
+| $10$ | Hampir pasti | Hampir selalu terjadi setiap menghadapi situasi ini |
+
+### 4. Skala Kesulitan Deteksi ($D$, $1\\text{–}10$)
+| $D$ | Tingkat | Keterangan / Cara Menyadari Pemicu |
+| :--- | :--- | :--- |
+| $1$ | Hampir pasti disadari | Ada pengingat otomatis, alarm, dan tanda sangat jelas |
+| $2$ | Sangat mudah disadari | Tanda pengingat selalu terlihat jelas di depan mata |
+| $3$ | Mudah disadari | Rutinitas jelas, mudah tahu kapan mulai lengah |
+| $4$ | Cukup mudah disadari | Biasanya sadar lebih awal jika tidak sedang tergesa |
+| $5$ | Sedang | Kadang sadar, kadang terlewat saat jadwal padat |
+| $6$ | Agak sulit disadari | Sering baru sadar saat situasi sudah berlangsung |
+| $7$ | Sulit disadari | Pemicu halus/tersembunyi dan tanda kurang membantu |
+| $8$ | Sangat sulit disadari | Hampir selalu terlewat sebelum sadar sudah terdampak |
+| $9$ | Hampir tak terlihat | Terjadi spontan tanpa tanda peringatan yang jelas |
+| $10$ | Tidak terdeteksi | Sama sekali tidak sadar sampai kejadian sudah terjadi |
+
+### 5. Prioritas Tindakan — AP (Standar AIAG–VDA)
+| Level AP | Arti & Saran |
+| :--- | :--- |
+| **Tinggi (H)** | Wajib segera ditangani (prioritas utama) |
+| **Sedang (M)** | Perlu perhatian & perbaikan pencegahan |
+| **Rendah (L)** | Terkendali — cukup dipantau rutin |
+
+*Mengapa perlu **AP** selain **RPN**? Karena dampak sangat berat (mis. $S=10,\\; O=2,\\; D=8 \\to \\text{RPN}=160$) tetap berprioritas **Tinggi (H)** agar risiko berbahaya tidak terabaikan.*
+
+---
+
+### 6. Kerentanan Sementara & Skor Final Gabungan
+Saat ada situasi khusus (mis. keluar rumah) dengan kenaikan $b\\%$:
+$$O_{\\text{kejadian}} = \\min\\!\\left(10,\\; O \\times \\left(1 + \\frac{b}{100}\\right)\\right)$$
+Jika kejadian disimpan hari ini, nilai $O$ final dihitung dengan **rata-rata tertimbang durasi** terhadap jendela waktu $T$ ($60$, $720$, atau $1.440$ menit):
+$$O_{\\text{final}} = \\frac{t_{\\text{normal}} \\cdot O + \\sum (t_i \\cdot O_i)}{t_{\\text{normal}} + \\sum t_i}$$
+- $t_{\\text{normal}} = \\max(0,\\; T - \\sum t_i)$ adalah sisa waktu kondisi normal.
+- Kemudian dihitung ulang: $\\text{RPN}_{\\text{final}} = S \\times O_{\\text{final}} \\times D$ dan **AP**.
+
+### 7. Simulasi "Turunkan Risiko"
+$$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\left(1 - \\frac{r_O}{100}\\right)\\right)\\right), \\quad D_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(D \\times \\left(1 - \\frac{r_D}{100}\\right)\\right)\\right)$$
+- **Rumus \`%\` untuk O dan D sama persis**, dan batas minimal skornya **1**.
+- **S (Keparahan)** tetap sama karena dampak bahaya dasarnya tidak berubah hanya dengan pencegahan.
+- **Perbedaan arti & efeknya**:
+  - $r_O$: pengurangan kemungkinan terjadinya pemicu.
+  - $r_D$: pengurangan kesulitan deteksi / seberapa cepat kamu sadar (alarm, checklist, pengingat).
+  - Pada **RPN**, O dan D berpengaruh sama besar; pada **AP**, menurunkan **O** biasanya lebih kuat menurunkan level prioritas daripada hanya menurunkan **D** saat **S** tinggi.
+
+**Patokan angka pasti (nilai awal 10):** setiap turun **10%** = turun **1 poin** (lihat tabel tepat di bawah panduan ini).
+
+---
+
+### 8. Contoh Hitungan Data Anda Saat Ini
+- Nilai dipilih: $S = ${fmeaEffective.s}$, $O = ${fmeaEffective.o}${
+  activeBoostPct > 0 ? ` (normal ${fmeaO}, naik sementara +${activeBoostPct}%)` : ''
+}$, $D = ${fmeaEffective.d}$.
+- **RPN**: $${fmeaEffective.s} \\times ${fmeaEffective.o} \\times ${fmeaEffective.d} = \\mathbf{${fmeaEffective.rpn}}$ (**${fmeaEffective.rpnCategory}**) · **AP = ${fmeaEffective.apLabel}**.${
+  todayTempEvents.length > 0
+    ? `\n- **Dengan ${todayTempEvents.length} kejadian sementara hari ini** (${windowLabel}): $O_{\\text{final}} = ${formatDecimalID(combinedFmea.oFinalRaw, 2)} \\to ${combinedFmea.oFinalRounded}$, $\\text{RPN}_{\\text{final}} = \\mathbf{${combinedFmea.fmeaFinal.rpn}}$ (**${combinedFmea.fmeaFinal.rpnCategory}**), **AP = ${combinedFmea.fmeaFinal.apLabel}**.`
+    : ''
+}`}
             />
+
+            {/* Clean exact base-10 conversion guide */}
+            <div className="mt-4 pt-3.5 border-t border-[#E5E7EB] dark:border-[#2E3035] space-y-2.5">
+              <div>
+                <h4 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                  Panduan Angka Pasti Pengurangan (Patokan Nilai Awal 10)
+                </h4>
+                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                  Gunakan angka bulat kelipatan <strong>10%</strong> agar mudah diisi untuk <strong>O</strong> maupun <strong>D</strong>.
+                </p>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22]">
+                <table className="w-full text-[11px] text-left">
+                  <thead className="bg-[#F5F6F8] dark:bg-[#23252A] text-[#4B5563] dark:text-[#D1D5DB]">
+                    <tr>
+                      <th className="px-2.5 py-2 font-semibold whitespace-nowrap">% Kurang</th>
+                      <th className="px-2.5 py-2 font-semibold whitespace-nowrap text-center">
+                        Skor baru
+                      </th>
+                      <th className="px-2.5 py-2 font-semibold">Arti praktis</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] tabular-nums">
+                    {BASE_10_REDUCTION_GUIDE.map((row) => (
+                      <tr key={row.pct}>
+                        <td className="px-2.5 py-2 font-bold text-[#1E3A5F] dark:text-sky-300 whitespace-nowrap">
+                          {row.pct}%
+                        </td>
+                        <td className="px-2.5 py-2 font-bold text-center text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
+                          {row.score}
+                        </td>
+                        <td className="px-2.5 py-2 text-[#4B5563] dark:text-[#D1D5DB]">
+                          {row.note}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div className="space-y-2">
-            <span className="block text-xs font-medium text-[#374151] dark:text-[#D1D5DB]">
-              Mode Proyeksi (m)
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'daily', label: 'Harian (m=1)' },
-                  { id: 'weekly', label: 'Mingguan (m=7)' },
-                  ...(sourceMode === 'goal' && goalRemainingDays > 0
-                    ? [{ id: 'goal_remaining' as const, label: `Sisa Hari (m=${goalRemainingDays})` }]
-                    : []),
-                  { id: 'custom', label: 'Kustom' },
-                ] as const
-              ).map((mode) => (
-                <button
-                  key={mode.id}
-                  type="button"
-                  onClick={() => setProjectionMode(mode.id)}
-                  className={`px-3 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-colors ${
-                    projectionMode === mode.id
-                      ? 'border-[#1E3A5F] bg-[#1E3A5F] text-white dark:border-sky-400 dark:bg-sky-500/20 dark:text-sky-200'
-                      : 'border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#18191A] text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C]'
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
-            {projectionMode === 'custom' && (
-              <div className="flex items-center gap-2 pt-1">
-                <label
-                  htmlFor="risk-custom-m"
-                  className="text-xs text-[#6B7280] dark:text-[#9CA3AF]"
-                >
-                  Jumlah percobaan (m):
-                </label>
-                <input
-                  id="risk-custom-m"
-                  type="text"
-                  inputMode="numeric"
-                  value={customMInput}
-                  onChange={(e) => setCustomMInput(sanitizeNumericInput(e.target.value))}
-                  placeholder="14"
-                  className="w-20 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#18191A] text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6] tabular-nums focus:outline-none focus:border-[#DE4C3A]"
-                />
+        {/* Voice / Audio AI Risk Analysis */}
+        <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <Sparkles className="w-4 h-4 text-[#DE4C3A] shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <h3 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                  Analisa Cepat dari Suara (AI)
+                </h3>
+                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                  Ucapkan keluhan atau pengalamanmu — AI menyalin ucapan, memberi skor{' '}
+                  <strong>S, O, D</strong>, dan mengisi pemicunya otomatis.
+                </p>
               </div>
+            </div>
+            {(audioAnalysis || audioPreviewUrl) && !isRecordingAudio && !isAnalyzingAudio && (
+              <button
+                type="button"
+                onClick={clearAudioAnalysis}
+                aria-label="Hapus hasil analisa suara"
+                className="p-1 rounded-lg text-[#6B7280] hover:bg-[#EAECEF] dark:hover:bg-[#26282C] cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             )}
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
+          <input
+            ref={audioFileInputRef}
+            type="file"
+            accept="audio/*"
+            onChange={handleAudioFileSelected}
+            className="hidden"
+          />
+
+          {isRecordingAudio ? (
+            <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300 tabular-nums">
+                <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse" />
+                <span>Merekam… {formatRecordingSeconds(recordingSeconds)}</span>
+                <span className="text-[10px] font-normal text-rose-600/80 dark:text-rose-300/75">
+                  (maks. 03:00)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={cancelAudioRecording}
+                  className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800/60 bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={stopAndAnalyzeRecording}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold cursor-pointer hover:bg-[#c84231]"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>Berhenti &amp; Analisa</span>
+                </button>
+              </div>
+            </div>
+          ) : isAnalyzingAudio ? (
+            <div className="flex items-center gap-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] px-3 py-2.5 text-xs text-[#374151] dark:text-[#D1D5DB]">
+              <Loader2 className="w-4 h-4 text-[#DE4C3A] animate-spin shrink-0" />
+              <span>AI sedang mendengarkan &amp; menganalisa keluhanmu…</span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={startAudioRecording}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#DE4C3A] hover:bg-[#c84231] text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                <Mic className="w-3.5 h-3.5" />
+                <span>{audioAnalysis ? 'Rekam Ulang' : 'Rekam Suara'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => audioFileInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[#374151] dark:text-[#D1D5DB] hover:bg-[#F3F4F6] dark:hover:bg-[#26282C] text-xs font-medium cursor-pointer transition-colors"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Unggah Audio</span>
+              </button>
+            </div>
+          )}
+
+          {audioError && (
+            <div className="flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-[11px] text-rose-800 dark:text-rose-200">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{audioError}</span>
+            </div>
+          )}
+
+          {audioAppliedMsg && (
+            <div className="flex items-start gap-2 rounded-lg border border-emerald-200 dark:border-emerald-900/50 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-[11px] text-emerald-800 dark:text-emerald-200">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{audioAppliedMsg}</span>
+            </div>
+          )}
+
+          {audioPreviewUrl && !isRecordingAudio && (
+            <audio controls src={audioPreviewUrl} className="w-full h-9" />
+          )}
+
+          {audioAnalysis && !isRecordingAudio && !isAnalyzingAudio && (() => {
+            const aiFmea = calculateFMEAMetrics({
+              severity: audioAnalysis.severity,
+              occurrence: audioAnalysis.occurrence,
+              detection: audioAnalysis.detection,
+            });
+            const aiApStyle = AP_STYLE[aiFmea.ap];
+            return (
+              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                    Hasil Analisa AI
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md border text-[11px] font-bold tabular-nums ${aiApStyle.badge}`}
+                  >
+                    RPN {aiFmea.rpn} · AP {aiFmea.ap} ({aiFmea.rpnCategory})
+                  </span>
+                </div>
+
+                {audioAnalysis.transcript && (
+                  <div className="rounded-lg bg-[#F8FAFC] dark:bg-[#18191A] px-2.5 py-2 space-y-0.5">
+                    <p className="text-[10px] font-semibold uppercase tracking-wide text-[#6B7280] dark:text-[#9CA3AF]">
+                      Transkrip Ucapan
+                    </p>
+                    <p className="text-xs text-[#374151] dark:text-[#E5E7EB] leading-relaxed">
+                      &ldquo;{audioAnalysis.transcript}&rdquo;
+                    </p>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="rounded-lg border border-[#EAECEF] dark:border-[#2E3035] p-2 space-y-0.5">
+                    <p className="text-[11px] font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                      S = {audioAnalysis.severity}/10
+                    </p>
+                    <p className="text-[10px] font-medium text-[#374151] dark:text-[#D1D5DB]">
+                      {getSeverityLabelID(audioAnalysis.severity)}
+                    </p>
+                    {audioAnalysis.severityReason && (
+                      <p className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug">
+                        {audioAnalysis.severityReason}
+                      </p>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-[#EAECEF] dark:border-[#2E3035] p-2 space-y-0.5">
+                    <p className="text-[11px] font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                      O = {audioAnalysis.occurrence}/10
+                    </p>
+                    <p className="text-[10px] font-medium text-[#374151] dark:text-[#D1D5DB]">
+                      {getOccurrenceLabelID(audioAnalysis.occurrence)}
+                    </p>
+                    {audioAnalysis.occurrenceReason && (
+                      <p className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug">
+                        {audioAnalysis.occurrenceReason}
+                      </p>
+                    )}
+                  </div>
+                  <div className="rounded-lg border border-[#EAECEF] dark:border-[#2E3035] p-2 space-y-0.5">
+                    <p className="text-[11px] font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                      D = {audioAnalysis.detection}/10
+                    </p>
+                    <p className="text-[10px] font-medium text-[#374151] dark:text-[#D1D5DB]">
+                      {getDetectionLabelID(audioAnalysis.detection)}
+                    </p>
+                    {audioAnalysis.detectionReason && (
+                      <p className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug">
+                        {audioAnalysis.detectionReason}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {audioAnalysis.summary && (
+                  <p className="text-[11px] text-[#374151] dark:text-[#D1D5DB] leading-relaxed">
+                    <strong>Analisa:</strong> {audioAnalysis.summary}
+                  </p>
+                )}
+
+                {(audioAnalysis.failureReasons || audioAnalysis.successReasons) && (
+                  <p className="text-[11px] text-[#4B5563] dark:text-[#D1D5DB]">
+                    {audioAnalysis.failureReasons ? `Pemicu: ${audioAnalysis.failureReasons}` : ''}
+                    {audioAnalysis.failureReasons && audioAnalysis.successReasons ? ' · ' : ''}
+                    {audioAnalysis.successReasons ? `Pendukung: ${audioAnalysis.successReasons}` : ''}
+                  </p>
+                )}
+
+                {audioAnalysis.recommendation && (
+                  <p className="text-[11px] text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 rounded-lg px-2.5 py-1.5 leading-relaxed">
+                    <strong>Saran:</strong> {audioAnalysis.recommendation}
+                  </p>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={applyAudioAnalysisToEvaluation}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E3A5F] hover:bg-[#172e4c] dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-[#0F172A] text-xs font-semibold cursor-pointer transition-colors"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Terapkan ke Penilaian</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>
+
+        {/* 3 Direct FMEA Sliders: S, O, D */}
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label
-                htmlFor="risk-impact-slider"
+                htmlFor="risk-fmea-s-slider"
                 className="text-xs font-medium text-[#374151] dark:text-[#D1D5DB]"
               >
-                Dampak jika terlewat (D)
+                Keparahan / Dampak (S)
               </label>
               <span className="text-xs font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
-                {impactD} / 10
+                {fmeaS} / 10 · {getSeverityLabelID(fmeaS)}
               </span>
             </div>
             <input
-              id="risk-impact-slider"
+              id="risk-fmea-s-slider"
               type="range"
               min={1}
               max={10}
               step={1}
-              value={impactD}
-              onChange={(e) => setImpactD(Number(e.target.value))}
+              value={fmeaS}
+              onChange={(e) => setFmeaS(Number(e.target.value))}
               className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
             />
             <div className="flex justify-between text-[10px] text-[#9CA3AF]">
-              <span>1 (Ringan)</span>
+              <span>1 (Tidak terasa)</span>
               <span>5 (Sedang)</span>
-              <span>10 (Sangat penting)</span>
+              <span>10 (Maksimal)</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="risk-fmea-o-slider"
+                className="text-xs font-medium text-[#374151] dark:text-[#D1D5DB]"
+              >
+                Kemungkinan Terjadi (O)
+              </label>
+              <span className="text-xs font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                {fmeaO} / 10 · {getOccurrenceLabelID(fmeaO)}
+              </span>
+            </div>
+            <input
+              id="risk-fmea-o-slider"
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={fmeaO}
+              onChange={(e) => setFmeaO(Number(e.target.value))}
+              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#9CA3AF]">
+              <span>1 (Hampir tidak pernah)</span>
+              <span>5 (Sedang rendah)</span>
+              <span>10 (Hampir pasti)</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label
+                htmlFor="risk-fmea-d-slider"
+                className="text-xs font-medium text-[#374151] dark:text-[#D1D5DB]"
+              >
+                Kesulitan Deteksi (D)
+              </label>
+              <span className="text-xs font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                {fmeaD} / 10 · {getDetectionLabelID(fmeaD)}
+              </span>
+            </div>
+            <input
+              id="risk-fmea-d-slider"
+              type="range"
+              min={1}
+              max={10}
+              step={1}
+              value={fmeaD}
+              onChange={(e) => setFmeaD(Number(e.target.value))}
+              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#9CA3AF]">
+              <span>1 (Pasti disadari)</span>
+              <span>5 (Sedang)</span>
+              <span>10 (Tak terdeteksi)</span>
             </div>
           </div>
         </div>
 
-        {/* Result Readout */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-1">
-            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-              Peluang Terlewat per Sesi (p)
-            </p>
-            <p className="text-xl font-bold text-[#1F2329] dark:text-[#F3F4F6] tabular-nums">
-              {formatPercentID(effectiveP)}
-            </p>
-            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-              {activeBoostPct > 0 && tempRiskBoost
-                ? `Normal: ${formatPercentID(metrics.pUsed)} · +${activeBoostPct}% sementara`
-                : `Dasar: ${formatPercentID(metrics.pBase)} · Laplace: ${formatPercentID(metrics.pLaplace)}`}
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-1">
-            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-              Peluang Min. 1× Terlewat (P_ulang)
-            </p>
-            <p className="text-xl font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
-              {formatPercentID(effectivePRepeat)}
-            </p>
-            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-              Streak aman {metrics.m}×: {formatPercentID(formulaLink.streakSurvivalProb)}
-            </p>
-          </div>
-
+        {/* Main Result Readout: RPN + AP */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
           <div className={`rounded-xl border p-3.5 space-y-1 ${baseStyle.badge}`}>
-            <p className="text-[11px] opacity-85">
-              Skor Risiko (R){activeBoostPct > 0 ? ' · Sementara' : ''}
-            </p>
-            <div className="flex items-baseline justify-between gap-2">
-              <p className="text-2xl font-bold tabular-nums">{formatScoreID(effectiveRiskScore)}</p>
-              <span className="text-xs font-semibold">{effectiveCategory}</span>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium opacity-85">
+                RPN (S × O × D){activeBoostPct > 0 ? ' · Sementara' : ''}
+              </p>
+              <span className="text-[11px] font-semibold">{fmeaEffective.rpnCategory}</span>
             </div>
-            <p className="text-[11px] opacity-80 tabular-nums">
-              {activeBoostPct > 0
-                ? `Normal: ${formatScoreID(metrics.riskScore)} · Skala 0 – 10`
-                : 'Skala 0 – 10'}
+            <div className="flex items-baseline gap-1.5 tabular-nums">
+              <p className="text-2xl font-bold">{fmeaEffective.rpn}</p>
+              <span className="text-xs opacity-75">/ 1.000</span>
+            </div>
+            <p className="text-[11px] opacity-85 tabular-nums">
+              S={fmeaEffective.s} × O={fmeaEffective.o} × D={fmeaEffective.d}
+              {activeBoostPct > 0 ? ` · Normal: ${fmeaNormal.rpn} (O=${fmeaNormal.o})` : ''}
             </p>
+          </div>
+
+          <div className={`rounded-xl border p-3.5 space-y-1 ${AP_STYLE[fmeaEffective.ap].badge}`}>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium opacity-85">Prioritas Tindakan (AP)</p>
+              <span className="text-xs font-bold">{fmeaEffective.apLabel}</span>
+            </div>
+            <p className="text-xs leading-relaxed opacity-95">{fmeaEffective.apReason}</p>
           </div>
         </div>
       </section>
 
-      {/* 2.5. Temporary Vulnerability Boost (Situasi Khusus) */}
-      {onActivateTempRiskBoost && (
+      {/* 3. Temporary Vulnerability Boost (Situasi Khusus) */}
+      {(onActivateTempRiskBoost || onAddTempRiskEvent) && (
         <section
           className={`rounded-2xl border p-4 sm:p-5 space-y-3.5 transition-colors ${
             boostStatus.isActive && tempRiskBoost
@@ -1265,8 +1556,8 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                   Kerentanan Sementara (Situasi Khusus)
                 </h2>
                 <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-                  Naikkan peluang terlewat selama beberapa menit/jam (mis. keluar rumah), lalu
-                  kembali normal otomatis saat waktu habis.
+                  Catat kenaikan kemungkinan (O) selama beberapa menit/jam (mis. keluar rumah),
+                  lalu gabungkan ke skor final hari ini.
                 </p>
               </div>
             </div>
@@ -1298,17 +1589,19 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
               <div className="h-2.5 rounded-full bg-amber-200/70 dark:bg-amber-900/40 overflow-hidden">
                 <div
                   className="h-full rounded-full bg-amber-500 transition-all duration-1000"
-                  style={{ width: `${Math.max(0, Math.min(100, 100 - boostStatus.elapsedPercent))}%` }}
+                  style={{
+                    width: `${Math.max(0, Math.min(100, 100 - boostStatus.elapsedPercent))}%`,
+                  }}
                 />
               </div>
               <p className="text-[11px] text-amber-800/85 dark:text-amber-300/85 tabular-nums">
-                p naik sementara dari {formatPercentID(metrics.pUsed)} →{' '}
-                <strong>{formatPercentID(effectiveP)}</strong>. Riwayat asli Anda tetap aman.
+                O naik sementara dari {fmeaO} → <strong>{effectiveO}</strong> (RPN{' '}
+                <strong>{fmeaEffective.rpn}</strong>, AP {fmeaEffective.ap}). Otomatis kembali
+                normal saat waktu habis.
               </p>
             </div>
           ) : (
             <div className="space-y-3.5">
-              {/* Situation Preset */}
               <div className="space-y-1.5">
                 <span className="block text-xs font-medium text-[#374151] dark:text-[#D1D5DB]">
                   Situasi
@@ -1336,7 +1629,7 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                     type="text"
                     value={boostCustomLabel}
                     onChange={(e) => setBoostCustomLabel(e.target.value)}
-                    placeholder="Mis. Main ke rumah teman"
+                    placeholder="Mis. Berkendara sore hari"
                     className="mt-1.5 w-full sm:max-w-xs px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-xs text-[#1F2329] dark:text-[#F3F4F6] focus:outline-none focus:border-amber-500"
                   />
                 )}
@@ -1366,9 +1659,9 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                     className="w-full accent-amber-500 cursor-pointer"
                   />
                   <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-                    Pratinjau: p {formatPercentID(metrics.pUsed)} →{' '}
-                    <strong>{formatPercentID(previewBoostP)}</strong> · R ={' '}
-                    {formatScoreID(previewBoostScore)}
+                    Pratinjau: O {fmeaO} →{' '}
+                    <strong>{formatDecimalID(previewBoostORaw, 1)}</strong> · RPN{' '}
+                    <strong>{previewBoostFmea.rpn}</strong> (AP {previewBoostFmea.ap})
                   </p>
                 </div>
 
@@ -1446,23 +1739,192 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                 <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
                   Otomatis kembali normal setelah {formatBoostDurationID(resolvedBoostDurationMin)}.
                 </span>
-                <button
-                  type="button"
-                  onClick={handleActivateBoost}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition-colors cursor-pointer"
-                >
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>
-                    Aktifkan (+{boostIncreasePct}% · {formatBoostDurationID(resolvedBoostDurationMin)})
+                <div className="flex flex-wrap items-center gap-2">
+                  {onAddTempRiskEvent && (
+                    <button
+                      type="button"
+                      onClick={handleSaveTempEventOnly}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-amber-400/80 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/35 text-amber-800 dark:text-amber-200 text-xs font-semibold hover:bg-amber-100/80 dark:hover:bg-amber-900/40 transition-colors cursor-pointer"
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span>Simpan Saja</span>
+                    </button>
+                  )}
+                  {onActivateTempRiskBoost && (
+                    <button
+                      type="button"
+                      onClick={handleActivateBoost}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold hover:bg-amber-700 transition-colors cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>
+                        Aktifkan &amp; Simpan (+{boostIncreasePct}% ·{' '}
+                        {formatBoostDurationID(resolvedBoostDurationMin)})
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {justSavedEventMsg && (
+            <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 rounded-xl px-3 py-2">
+              {justSavedEventMsg}
+            </p>
+          )}
+
+          {todayTempEvents.length > 0 && (
+            <div className="pt-3.5 border-t border-[#EAECEF] dark:border-[#2E3035] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                  Kejadian Sementara Tersimpan Hari Ini ({todayTempEvents.length})
+                </h3>
+                {onClearTempRiskEventsForDate && (
+                  <button
+                    type="button"
+                    onClick={() => onClearTempRiskEventsForDate(todayKey)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#C93F2E] dark:hover:text-[#FCA5A5] cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Hapus Semua</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                {combinedFmea.eventBreakdowns.map((item) => (
+                  <div
+                    key={item.event.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-[#EAECEF] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                        <span className="font-semibold text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                          {item.event.label}
+                        </span>
+                        <span className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                          +{item.event.increasePct}%
+                        </span>
+                        <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                          · {formatBoostDurationID(item.event.durationMinutes)}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                        Saat kejadian: O = {item.eventO} · RPN {item.eventFmea.rpn} (AP{' '}
+                        {item.eventFmea.ap})
+                        {item.event.sourceName ? ` · ${item.event.sourceName}` : ''}
+                      </p>
+                    </div>
+                    {onDeleteTempRiskEvent && (
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTempRiskEvent(item.event.id)}
+                        aria-label={`Hapus kejadian ${item.event.label}`}
+                        className="p-1.5 rounded-lg text-[#6B7280] hover:text-[#C93F2E] hover:bg-[#FFF3F1] dark:hover:bg-[#2F1D1B] shrink-0 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                  Bobot waktu perbandingan
+                </span>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { min: 60, label: '1 jam' },
+                      { min: 720, label: '12 jam' },
+                      { min: 1440, label: '24 jam' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.min}
+                      type="button"
+                      onClick={() => setTempWindowMin(opt.min)}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
+                        tempWindowMin === opt.min
+                          ? 'border-[#1E3A5F] bg-[#F0F4FF] dark:bg-sky-950/40 text-[#1E3A5F] dark:text-sky-200 dark:border-sky-600'
+                          : 'border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-[#4B5563] dark:text-[#D1D5DB]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/75 dark:bg-amber-950/25 p-3.5 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                    Skor Final Gabungan Hari Ini
                   </span>
-                </button>
+                  <span className="text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
+                    Total {formatBoostDurationID(combinedFmea.totalEventMinutes)} dari {windowLabel}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl bg-white dark:bg-[#1E1F22] border border-[#EAECEF] dark:border-[#2E3035] p-2.5 space-y-0.5">
+                    <span className="block text-[10px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                      Normal (tanpa kejadian)
+                    </span>
+                    <span className="block text-base font-bold text-[#1F2329] dark:text-[#F3F4F6] tabular-nums">
+                      RPN {combinedFmea.fmeaNormal.rpn} · AP {combinedFmea.fmeaNormal.ap}
+                    </span>
+                    <span className="block text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                      S={fmeaS} · O={combinedFmea.oNormal} · D={fmeaD}
+                    </span>
+                  </div>
+
+                  <div className="rounded-xl bg-white dark:bg-[#1E1F22] border border-amber-400/80 dark:border-amber-700/80 p-2.5 space-y-0.5">
+                    <span className="block text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                      Skor Final (tergabung)
+                    </span>
+                    <div className="flex flex-wrap items-baseline gap-1.5">
+                      <span className="text-base font-bold text-[#1F2329] dark:text-[#F3F4F6] tabular-nums">
+                        RPN {combinedFmea.fmeaFinal.rpn} · AP {combinedFmea.fmeaFinal.ap}
+                      </span>
+                      {combinedFmea.rpnDelta > 0 && (
+                        <span className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 tabular-nums">
+                          (+{combinedFmea.rpnDelta})
+                        </span>
+                      )}
+                    </div>
+                    <span className="block text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                      S={fmeaS} · O={formatDecimalID(combinedFmea.oFinalRaw, 2)} (
+                      {combinedFmea.oFinalRounded}) · D={fmeaD}
+                    </span>
+                  </div>
+                </div>
+
+                <p className="text-[11px] leading-relaxed text-[#374151] dark:text-[#D1D5DB]">
+                  <strong>Kesimpulan hari ini:</strong> Tercatat {todayTempEvents.length} kejadian
+                  sementara dengan total {formatBoostDurationID(combinedFmea.totalEventMinutes)}{' '}
+                  dibanding jendela waktu {windowLabel}. Kemungkinan rata-rata tertimbang menjadi{' '}
+                  <strong>O = {formatDecimalID(combinedFmea.oFinalRaw, 2)}</strong> sehingga hasil
+                  final menjadi <strong>RPN {combinedFmea.fmeaFinal.rpn}</strong> (
+                  {combinedFmea.fmeaFinal.rpnCategory}) dan{' '}
+                  <strong>AP {combinedFmea.fmeaFinal.apLabel}</strong>
+                  {combinedFmea.rpnDelta > 0
+                    ? `, naik +${combinedFmea.rpnDelta} RPN dari normal ${combinedFmea.fmeaNormal.rpn}.`
+                    : `, tetap sama dengan nilai normal RPN ${combinedFmea.fmeaNormal.rpn}.`}{' '}
+                  {combinedFmea.rpnDelta === 0 &&
+                    tempWindowMin === 1440 &&
+                    combinedFmea.totalEventMinutes <= 15 &&
+                    'Dampaknya sangat kecil karena durasinya hanya sebentar dalam 24 jam — pilih 1 jam jika ingin membandingkannya dalam rentang waktu lebih pendek.'}
+                </p>
               </div>
             </div>
           )}
         </section>
       )}
 
-      {/* 3. Simulation Panel: Turunkan Risiko */}
+      {/* 4. Mitigation Simulation: Turunkan RPN */}
       <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-4">
         <div className="flex items-center gap-2">
           <SlidersHorizontal className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1471,7 +1933,7 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
               Simulasi &ldquo;Turunkan Risiko&rdquo;
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-              Coba seberapa besar risiko turun jika hambatan atau frekuensi percobaan dikurangi.
+              Lihat penurunan RPN &amp; AP jika kemungkinan pemicu dikurangi atau deteksi diperkuat.
             </p>
           </div>
         </div>
@@ -1480,102 +1942,92 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <label
-                htmlFor="risk-vuln-slider"
+                htmlFor="risk-sim-o-slider"
                 className="font-medium text-[#374151] dark:text-[#D1D5DB]"
               >
-                Pengurangan kerentanan
+                Pengurangan kemungkinan (O)
               </label>
               <span className="font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
-                -{vulnReductionPct}%
+                -{oReductionPct}%
               </span>
             </div>
             <input
-              id="risk-vuln-slider"
+              id="risk-sim-o-slider"
               type="range"
               min={0}
               max={90}
               step={5}
-              value={vulnReductionPct}
-              onChange={(e) => setVulnReductionPct(Number(e.target.value))}
+              value={oReductionPct}
+              onChange={(e) => setOReductionPct(Number(e.target.value))}
               className="w-full accent-emerald-600 cursor-pointer"
             />
             <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-              Mis. siapkan alat lebih awal: p {formatPercentID(effectiveP)} →{' '}
-              {formatPercentID(simulation.newP)}
+              O: {simResult.baseFmea.o} → <strong>{simResult.newFmea.o}</strong>
             </p>
           </div>
 
-          <div className={`space-y-1.5 ${simulation.isTrialSliderLocked ? 'opacity-65' : ''}`}>
+          <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs">
               <label
-                htmlFor="risk-trial-slider"
+                htmlFor="risk-sim-d-slider"
                 className="font-medium text-[#374151] dark:text-[#D1D5DB]"
               >
-                Pengurangan jumlah percobaan
+                Perbaikan deteksi / pengingat (D)
               </label>
-              <span className="font-semibold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
-                {simulation.isTrialSliderLocked ? 'Terkunci (m=1)' : `-${trialReductionPct}%`}
+              <span className="font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                -{dReductionPct}%
               </span>
             </div>
             <input
-              id="risk-trial-slider"
+              id="risk-sim-d-slider"
               type="range"
               min={0}
               max={90}
               step={5}
-              value={simulation.isTrialSliderLocked ? 0 : trialReductionPct}
-              disabled={simulation.isTrialSliderLocked}
-              onChange={(e) => setTrialReductionPct(Number(e.target.value))}
-              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer disabled:cursor-not-allowed"
+              value={dReductionPct}
+              onChange={(e) => setDReductionPct(Number(e.target.value))}
+              className="w-full accent-emerald-600 cursor-pointer"
             />
-            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug tabular-nums">
-              {simulation.isTrialSliderLocked
-                ? 'Saat mode Harian (m = 1), fokuskan pada pengurangan kerentanan. Pilih Mingguan atau Kustom untuk simulasi mengurangi frekuensi.'
-                : `Frekuensi percobaan: ${metrics.m} → ${simulation.newM} jadwal`}
+            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+              D: {simResult.baseFmea.d} → <strong>{simResult.newFmea.d}</strong>
             </p>
           </div>
         </div>
 
-        {/* Comparison Table + Visual Bar Chart */}
         <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,0.75fr)] gap-4 pt-1 items-center">
           <div className="overflow-x-auto rounded-xl border border-[#E5E7EB] dark:border-[#2E3035]">
             <table className="w-full text-xs text-left">
               <thead className="bg-[#FAFAFB] dark:bg-[#18191A] text-[#6B7280] dark:text-[#9CA3AF]">
                 <tr>
-                  <th className="px-3 py-2 font-medium">Metrik</th>
+                  <th className="px-3 py-2 font-medium">Faktor</th>
                   <th className="px-3 py-2 font-medium text-right">Sebelum</th>
                   <th className="px-3 py-2 font-medium text-right">Sesudah</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] tabular-nums">
                 <tr>
-                  <td className="px-3 py-2 text-[#4B5563] dark:text-[#D1D5DB]">Peluang per sesi (p)</td>
-                  <td className="px-3 py-2 text-right font-medium">{formatPercentID(effectiveP)}</td>
+                  <td className="px-3 py-2 text-[#4B5563] dark:text-[#D1D5DB]">Kemungkinan (O)</td>
+                  <td className="px-3 py-2 text-right font-medium">{simResult.baseFmea.o}</td>
                   <td className="px-3 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
-                    {formatPercentID(simulation.newP)}
+                    {simResult.newFmea.o}
                   </td>
                 </tr>
                 <tr>
-                  <td className="px-3 py-2 text-[#4B5563] dark:text-[#D1D5DB]">Percobaan (m)</td>
-                  <td className="px-3 py-2 text-right font-medium">{metrics.m}×</td>
-                  <td className="px-3 py-2 text-right font-semibold">{simulation.newM}×</td>
-                </tr>
-                <tr>
-                  <td className="px-3 py-2 text-[#4B5563] dark:text-[#D1D5DB]">Peluang berulang (P_ulang)</td>
-                  <td className="px-3 py-2 text-right font-medium">{formatPercentID(simulation.basePRepeat)}</td>
+                  <td className="px-3 py-2 text-[#4B5563] dark:text-[#D1D5DB]">Deteksi (D)</td>
+                  <td className="px-3 py-2 text-right font-medium">{simResult.baseFmea.d}</td>
                   <td className="px-3 py-2 text-right font-semibold text-emerald-700 dark:text-emerald-300">
-                    {formatPercentID(simulation.newPRepeat)}
+                    {simResult.newFmea.d}
                   </td>
                 </tr>
                 <tr>
                   <td className="px-3 py-2 text-[#1F2329] dark:text-[#F3F4F6] font-semibold">
-                    Skor Risiko (R)
+                    RPN (S×O×D)
                   </td>
                   <td className={`px-3 py-2 text-right font-bold ${baseStyle.text}`}>
-                    {formatScoreID(simulation.baseRiskScore)} ({effectiveCategory})
+                    {simResult.baseFmea.rpn} (AP {simResult.baseFmea.ap})
                   </td>
                   <td className={`px-3 py-2 text-right font-bold ${simStyle.text}`}>
-                    {formatScoreID(simulation.newRiskScore)} ({simulation.newCategory})
+                    {simResult.newFmea.rpn} (AP {simResult.newFmea.ap})
                   </td>
                 </tr>
               </tbody>
@@ -1585,12 +2037,12 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
           <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-4 space-y-3">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-                Perbandingan Skor R
+                Perbandingan RPN
               </span>
-              {simulation.riskDelta < 0 && (
+              {simResult.rpnDelta < 0 && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
                   <TrendingDown className="w-3.5 h-3.5" />
-                  <span>-{simulation.riskReductionPct}%</span>
+                  <span>-{simResult.rpnReductionPct}%</span>
                 </span>
               )}
             </div>
@@ -1600,13 +2052,15 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                 <div className="flex justify-between text-[11px] tabular-nums">
                   <span className="text-[#6B7280] dark:text-[#9CA3AF]">Sebelum</span>
                   <span className="font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-                    {formatScoreID(simulation.baseRiskScore)} / 10
+                    {simResult.baseFmea.rpn} / 1.000
                   </span>
                 </div>
                 <div className="h-3 rounded-full bg-[#E5E7EB] dark:bg-[#2A2C31] overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${baseStyle.bar}`}
-                    style={{ width: `${Math.min(100, (simulation.baseRiskScore / maxBarScore) * 100)}%` }}
+                    style={{
+                      width: `${Math.max(2, Math.min(100, (simResult.baseFmea.rpn / 1000) * 100))}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -1615,13 +2069,15 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                 <div className="flex justify-between text-[11px] tabular-nums">
                   <span className="text-[#6B7280] dark:text-[#9CA3AF]">Sesudah simulasi</span>
                   <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                    {formatScoreID(simulation.newRiskScore)} / 10
+                    {simResult.newFmea.rpn} / 1.000
                   </span>
                 </div>
                 <div className="h-3 rounded-full bg-[#E5E7EB] dark:bg-[#2A2C31] overflow-hidden">
                   <div
                     className={`h-full rounded-full transition-all duration-300 ${simStyle.bar}`}
-                    style={{ width: `${Math.min(100, (simulation.newRiskScore / maxBarScore) * 100)}%` }}
+                    style={{
+                      width: `${Math.max(2, Math.min(100, (simResult.newFmea.rpn / 1000) * 100))}%`,
+                    }}
                   />
                 </div>
               </div>
@@ -1630,15 +2086,15 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
         </div>
       </section>
 
-      {/* 4. Save Evaluation Snapshot */}
+      {/* 5. Save Evaluation Snapshot */}
       <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-3">
         <div>
           <h2 className="text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
             Simpan Snapshot Evaluasi
           </h2>
           <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
-            Catat kondisi saat ini beserta alasan terlewat atau berhasil untuk melacak perkembangan
-            kebiasaan Anda dari waktu ke waktu.
+            Catat hasil RPN &amp; AP saat ini beserta catatan penyebab untuk melacak perkembangan
+            Anda dari waktu ke waktu.
           </p>
         </div>
 
@@ -1647,29 +2103,41 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
             type="text"
             value={snapshotLabel}
             onChange={(e) => setSnapshotLabel(e.target.value)}
-            placeholder="Label opsional (mis. Evaluasi Minggu 1)"
+            placeholder="Label opsional (mis. Evaluasi Hari 2)"
             className="px-3 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-xs text-[#1F2329] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#DE4C3A]"
           />
           <input
             type="text"
             value={failureReason}
             onChange={(e) => setFailureReason(e.target.value)}
-            placeholder="Alasan terlewat (pisahkan koma)"
+            placeholder="Alasan / pemicu terganggu (pisahkan koma)"
             className="px-3 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-xs text-[#1F2329] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#DE4C3A]"
           />
           <input
             type="text"
             value={successReason}
             onChange={(e) => setSuccessReason(e.target.value)}
-            placeholder="Alasan berhasil (pisahkan koma)"
+            placeholder="Faktor pendukung berhasil (pisahkan koma)"
             className="px-3 py-2.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] text-xs text-[#1F2329] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] focus:outline-none focus:border-[#DE4C3A]"
           />
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-            Akan disimpan: {activeSourceName} · k/n = {metrics.k}/{metrics.n} · R ={' '}
-            {formatScoreID(metrics.riskScore)} ({metrics.category})
+            {todayTempEvents.length > 0 ? (
+              <>
+                Akan disimpan: {activeSourceName} · S={fmeaS}, O={combinedFmea.oFinalRounded}, D=
+                {fmeaD} · RPN final = <strong>{combinedFmea.fmeaFinal.rpn}</strong> (AP{' '}
+                {combinedFmea.fmeaFinal.ap}) · +{todayTempEvents.length} kejadian (
+                {formatBoostDurationID(combinedFmea.totalEventMinutes)})
+              </>
+            ) : (
+              <>
+                Akan disimpan: {activeSourceName} · S={fmeaEffective.s}, O={fmeaEffective.o}, D=
+                {fmeaEffective.d} · RPN = <strong>{fmeaEffective.rpn}</strong> (AP{' '}
+                {fmeaEffective.ap})
+              </>
+            )}
           </span>
           <button
             type="button"
@@ -1683,7 +2151,7 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
         </div>
       </section>
 
-      {/* 5. Saved Evaluation Logs + Trend & Reason Insights */}
+      {/* 6. Saved Evaluation Logs + Trend & Insights */}
       <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div>
@@ -1691,102 +2159,117 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
               Riwayat Evaluasi Risiko ({visibleLogs.length})
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
-              Tersimpan lokal per profil di browser ini. Anda bisa mengedit langsung setiap baris.
+              Tersimpan lokal per profil di browser ini. Ketuk ikon pensil untuk mengubah nilai S,
+              O, atau D.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] p-0.5">
+              <button
+                type="button"
+                onClick={() => setLogScope('all')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  logScope === 'all'
+                    ? 'bg-white dark:bg-[#26282C] text-[#1F2329] dark:text-[#F3F4F6] shadow-2xs'
+                    : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                }`}
+              >
+                Semua
+              </button>
+              <button
+                type="button"
+                onClick={() => setLogScope('selected')}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  logScope === 'selected'
+                    ? 'bg-white dark:bg-[#26282C] text-[#1F2329] dark:text-[#F3F4F6] shadow-2xs'
+                    : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                }`}
+              >
+                Terpilih
+              </button>
+            </div>
+
             {riskLogs.length > 0 && (
               <>
-                <div className="inline-flex p-0.5 rounded-lg bg-[#EAECEF] dark:bg-[#24262B] text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setLogScope('all')}
-                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                      logScope === 'all'
-                        ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6]'
-                        : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                    }`}
-                  >
-                    Semua
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setLogScope('selected')}
-                    className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                      logScope === 'selected'
-                        ? 'bg-white dark:bg-[#1E1F22] text-[#1F2329] dark:text-[#F3F4F6]'
-                        : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                    }`}
-                  >
-                    {sourceMode === 'goal' ? 'Tujuan Ini' : 'Kebiasaan Ini'}
-                  </button>
-                </div>
                 <button
                   type="button"
                   onClick={handleExportCSV}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs font-medium text-[#374151] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-[11px] font-medium text-[#374151] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  <span>CSV</span>
+                  <span>Ekspor CSV</span>
                 </button>
-                {!confirmClearAll ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmClearAll(true)}
-                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#6B7280] hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                  >
-                    Bersihkan Semua
-                  </button>
-                ) : (
-                  <div className="inline-flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearAll(false)}
-                      className="px-2 py-1 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-[11px] cursor-pointer"
-                    >
-                      Batal
-                    </button>
+                {confirmClearAll ? (
+                  <div className="inline-flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => {
                         onClearAllLogs();
                         setConfirmClearAll(false);
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-semibold cursor-pointer"
+                      className="px-2.5 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-[11px] font-semibold cursor-pointer"
                     >
-                      Ya, Hapus Semua
+                      Ya, Hapus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearAll(false)}
+                      className="px-2 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-[11px] cursor-pointer"
+                    >
+                      Batal
                     </button>
                   </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-[11px] font-medium text-[#6B7280] hover:text-[#C93F2E] hover:border-[#DE4C3A]/40 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Hapus Semua</span>
+                  </button>
                 )}
               </>
             )}
           </div>
         </div>
 
-        {/* Trend Bars & Top Reasons */}
         {visibleLogs.length > 0 && (
           <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] gap-3">
             {trendLogs.length >= 2 && (
               <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2">
                 <p className="text-[11px] font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                  Tren Skor Risiko ({trendLogs.length} snapshot terakhir)
+                  Tren Skor RPN ({trendLogs.length} snapshot terakhir)
                 </p>
                 <div className="flex items-end gap-1.5 h-20 pt-2">
                   {trendLogs.map((log) => {
-                    const st = CATEGORY_STYLE[log.category];
-                    const heightPct = Math.max(10, Math.min(100, (log.riskScore / 10) * 100));
+                    const hasRpn = log.rpn !== undefined;
+                    const barColor = hasRpn
+                      ? log.rpn! >= 200
+                        ? 'bg-[#DE4C3A]'
+                        : log.rpn! >= 100
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500'
+                      : CATEGORY_STYLE[log.category].bar;
+                    const heightPct = hasRpn
+                      ? Math.max(10, Math.min(100, (log.rpn! / 1000) * 100))
+                      : Math.max(10, Math.min(100, (log.riskScore / 10) * 100));
                     return (
                       <div
                         key={log.id}
-                        title={`${log.label || log.habitName}: R = ${formatScoreID(log.riskScore)}`}
+                        title={
+                          hasRpn
+                            ? `${log.label || log.habitName}: RPN ${log.rpn} · AP ${log.actionPriority || '-'}`
+                            : `${log.label || log.habitName}`
+                        }
                         className="flex-1 flex flex-col items-center gap-1 h-full justify-end min-w-0"
                       >
                         <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums leading-none">
-                          {log.riskScore.toFixed(1).replace('.', ',')}
+                          {hasRpn ? log.rpn : '-'}
                         </span>
                         <div
-                          className={`w-full rounded-t-md transition-all ${st.bar}`}
+                          className={`w-full rounded-t-md transition-all ${barColor}`}
                           style={{ height: `${heightPct}%` }}
                         />
                       </div>
@@ -1801,7 +2284,7 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                 {topFailureReasons.length > 0 && (
                   <div>
                     <p className="text-[11px] font-semibold text-[#C93F2E] dark:text-[#FCA5A5] mb-1">
-                      Alasan terlewat paling sering
+                      Alasan terganggu paling sering
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {topFailureReasons.map((r) => (
@@ -1818,7 +2301,7 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                 {topSuccessReasons.length > 0 && (
                   <div>
                     <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">
-                      Alasan berhasil paling sering
+                      Faktor berhasil paling sering
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {topSuccessReasons.map((r) => (
@@ -1837,21 +2320,39 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
           </div>
         )}
 
-        {/* Log Rows */}
         {visibleLogs.length === 0 ? (
           <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] py-6 text-center">
             Belum ada snapshot evaluasi tersimpan. Tekan <strong>Simpan Snapshot</strong> di atas
-            untuk mulai melacak tren risiko kebiasaan Anda.
+            untuk mulai melacak tren RPN &amp; AP Anda.
           </p>
         ) : (
           <div className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] rounded-xl border border-[#E5E7EB] dark:border-[#2E3035]">
             {visibleLogs.map((log) => {
               const isEditing = editingLogId === log.id;
-              const st = CATEGORY_STYLE[log.category];
 
               if (isEditing) {
+                const pS = Math.max(1, Math.min(10, Number(editS) || 1));
+                const pO = Math.max(1, Math.min(10, Number(editO) || 1));
+                const pD = Math.max(1, Math.min(10, Number(editD) || 1));
+                const editFmea = calculateFMEAMetrics({
+                  severity: pS,
+                  occurrence: pO,
+                  detection: pD,
+                });
+                const editSimResult = calculateFMEAMitigation({
+                  s: pS,
+                  o: pO,
+                  d: pD,
+                  oReductionPct: editSimOReductionPct,
+                  dReductionPct: editSimDReductionPct,
+                });
+                const editBaseStyle = CATEGORY_STYLE[editSimResult.baseFmea.rpnCategory];
+                const editSimStyle = CATEGORY_STYLE[editSimResult.newFmea.rpnCategory];
+                const hasEditSimChange =
+                  editSimOReductionPct > 0 || editSimDReductionPct > 0;
+
                 return (
-                  <div key={log.id} className="p-3.5 bg-[#FAFAFB] dark:bg-[#18191A] space-y-2.5">
+                  <div key={log.id} className="p-3.5 bg-[#FAFAFB] dark:bg-[#18191A] space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
                         Edit Snapshot — {log.habitName}
@@ -1865,98 +2366,320 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                        Label Snapshot
+                      </label>
                       <input
                         type="text"
                         value={editLabel}
                         onChange={(e) => setEditLabel(e.target.value)}
-                        placeholder="Label"
-                        className="col-span-2 sm:col-span-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs"
-                      />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={editK}
-                        onChange={(e) => setEditK(sanitizeNumericInput(e.target.value))}
-                        placeholder="k"
-                        aria-label="Edit nilai k"
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
-                      />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={editN}
-                        onChange={(e) => setEditN(sanitizeNumericInput(e.target.value))}
-                        placeholder="n"
-                        aria-label="Edit nilai n"
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
-                      />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={editM}
-                        onChange={(e) => setEditM(sanitizeNumericInput(e.target.value))}
-                        placeholder="m"
-                        aria-label="Edit nilai m"
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
-                      />
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={editD}
-                        onChange={(e) => setEditD(sanitizeNumericInput(e.target.value))}
-                        placeholder="D (1-10)"
-                        aria-label="Edit dampak D"
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
+                        placeholder="Mis. Evaluasi Hari 2"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs"
                       />
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <input
-                        type="text"
-                        value={editFailReason}
-                        onChange={(e) => setEditFailReason(e.target.value)}
-                        placeholder="Alasan terlewat"
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs"
-                      />
-                      <input
-                        type="text"
-                        value={editSuccessReason}
-                        onChange={(e) => setEditSuccessReason(e.target.value)}
-                        placeholder="Alasan berhasil"
-                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs"
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="inline-flex items-center gap-1.5 text-xs text-[#4B5563] dark:text-[#D1D5DB] cursor-pointer">
+
+                    <div className="grid grid-cols-3 gap-2 items-end">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                          Keparahan (S)
+                        </label>
                         <input
-                          type="checkbox"
-                          checked={editLaplace}
-                          onChange={(e) => setEditLaplace(e.target.checked)}
-                          className="accent-emerald-600"
+                          type="text"
+                          inputMode="numeric"
+                          value={editS}
+                          onChange={(e) => setEditS(sanitizeNumericInput(e.target.value))}
+                          placeholder="1-10"
+                          aria-label="Edit keparahan S"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
                         />
-                        <span>Aktifkan Laplace</span>
-                      </label>
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => setEditingLogId(null)}
-                          className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs cursor-pointer"
-                        >
-                          Batal
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => commitEditLog(log.id)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold cursor-pointer"
-                        >
-                          <Save className="w-3.5 h-3.5" />
-                          <span>Simpan &amp; Hitung Ulang</span>
-                        </button>
                       </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                          Kemungkinan (O)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editO}
+                          onChange={(e) => setEditO(sanitizeNumericInput(e.target.value))}
+                          placeholder="1-10"
+                          aria-label="Edit kemungkinan O"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                          Deteksi (D)
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={editD}
+                          onChange={(e) => setEditD(sanitizeNumericInput(e.target.value))}
+                          placeholder="1-10"
+                          aria-label="Edit deteksi D"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                          Alasan / pemicu terganggu
+                        </label>
+                        <input
+                          type="text"
+                          value={editFailReason}
+                          onChange={(e) => setEditFailReason(e.target.value)}
+                          placeholder="Pisahkan koma"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                          Faktor pendukung berhasil
+                        </label>
+                        <input
+                          type="text"
+                          value={editSuccessReason}
+                          onChange={(e) => setEditSuccessReason(e.target.value)}
+                          placeholder="Pisahkan koma"
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Inline Simulasi "Turunkan Risiko" inside Edit Snapshot */}
+                    <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-3 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2 min-w-0">
+                          <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                              Simulasi &ldquo;Turunkan Risiko&rdquo;
+                            </p>
+                            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                              Uji penurunan RPN &amp; AP khusus untuk evaluasi ini.
+                            </p>
+                          </div>
+                        </div>
+                        {hasEditSimChange && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditSimOReductionPct(0);
+                              setEditSimDReductionPct(0);
+                            }}
+                            className="text-[11px] font-medium text-[#6B7280] hover:text-[#1F2329] dark:hover:text-[#F3F4F6] underline shrink-0 cursor-pointer"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <label
+                              htmlFor={`edit-sim-o-${log.id}`}
+                              className="font-medium text-[#374151] dark:text-[#D1D5DB]"
+                            >
+                              Pengurangan kemungkinan (O)
+                            </label>
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              -{editSimOReductionPct}%
+                            </span>
+                          </div>
+                          <input
+                            id={`edit-sim-o-${log.id}`}
+                            type="range"
+                            min={0}
+                            max={90}
+                            step={5}
+                            value={editSimOReductionPct}
+                            onChange={(e) => setEditSimOReductionPct(Number(e.target.value))}
+                            className="w-full accent-emerald-600 cursor-pointer"
+                          />
+                          <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                            O: {editSimResult.baseFmea.o} → <strong>{editSimResult.newFmea.o}</strong>
+                          </p>
+                        </div>
+
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <label
+                              htmlFor={`edit-sim-d-${log.id}`}
+                              className="font-medium text-[#374151] dark:text-[#D1D5DB]"
+                            >
+                              Perbaikan deteksi / pengingat (D)
+                            </label>
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              -{editSimDReductionPct}%
+                            </span>
+                          </div>
+                          <input
+                            id={`edit-sim-d-${log.id}`}
+                            type="range"
+                            min={0}
+                            max={90}
+                            step={5}
+                            value={editSimDReductionPct}
+                            onChange={(e) => setEditSimDReductionPct(Number(e.target.value))}
+                            className="w-full accent-emerald-600 cursor-pointer"
+                          />
+                          <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                            D: {editSimResult.baseFmea.d} → <strong>{editSimResult.newFmea.d}</strong>
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="overflow-x-auto rounded-lg border border-[#E5E7EB] dark:border-[#2E3035]">
+                        <table className="w-full text-[11px] text-left">
+                          <thead className="bg-[#FAFAFB] dark:bg-[#18191A] text-[#6B7280] dark:text-[#9CA3AF]">
+                            <tr>
+                              <th className="px-2.5 py-1.5 font-medium">Faktor</th>
+                              <th className="px-2.5 py-1.5 font-medium text-right">Sebelum</th>
+                              <th className="px-2.5 py-1.5 font-medium text-right">Sesudah</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] tabular-nums">
+                            <tr>
+                              <td className="px-2.5 py-1.5 text-[#4B5563] dark:text-[#D1D5DB]">
+                                Kemungkinan (O)
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right font-medium">
+                                {editSimResult.baseFmea.o}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                                {editSimResult.newFmea.o}
+                              </td>
+                            </tr>
+                            <tr>
+                              <td className="px-2.5 py-1.5 text-[#4B5563] dark:text-[#D1D5DB]">
+                                Deteksi (D)
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right font-medium">
+                                {editSimResult.baseFmea.d}
+                              </td>
+                              <td className="px-2.5 py-1.5 text-right font-semibold text-emerald-700 dark:text-emerald-300">
+                                {editSimResult.newFmea.d}
+                              </td>
+                            </tr>
+                            <tr>
+                              <td className="px-2.5 py-1.5 text-[#1F2329] dark:text-[#F3F4F6] font-semibold">
+                                RPN (S×O×D)
+                              </td>
+                              <td className={`px-2.5 py-1.5 text-right font-bold ${editBaseStyle.text}`}>
+                                {editSimResult.baseFmea.rpn} (AP {editSimResult.baseFmea.ap})
+                              </td>
+                              <td className={`px-2.5 py-1.5 text-right font-bold ${editSimStyle.text}`}>
+                                {editSimResult.newFmea.rpn} (AP {editSimResult.newFmea.ap})
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="font-medium text-[#4B5563] dark:text-[#D1D5DB]">
+                            Perbandingan RPN
+                          </span>
+                          {editSimResult.rpnDelta < 0 && (
+                            <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                              <TrendingDown className="w-3 h-3" />
+                              <span>-{editSimResult.rpnReductionPct}%</span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-1">
+                          <div className="h-2 rounded-full bg-[#E5E7EB] dark:bg-[#2A2C31] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${editBaseStyle.bar}`}
+                              style={{
+                                width: `${Math.max(2, Math.min(100, (editSimResult.baseFmea.rpn / 1000) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                          <div className="h-2 rounded-full bg-[#E5E7EB] dark:bg-[#2A2C31] overflow-hidden">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${editSimStyle.bar}`}
+                              style={{
+                                width: `${Math.max(2, Math.min(100, (editSimResult.newFmea.rpn / 1000) * 100))}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {hasEditSimChange && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                          <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                            Simpan langsung sebagai target atau terapkan ke O &amp; D.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditO(String(editSimResult.newFmea.o));
+                              setEditD(String(editSimResult.newFmea.d));
+                              setEditSimOReductionPct(0);
+                              setEditSimDReductionPct(0);
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 text-[11px] font-semibold hover:bg-emerald-100 dark:hover:bg-emerald-900/50 cursor-pointer"
+                          >
+                            Terapkan ke O &amp; D
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div
+                      className={`rounded-xl border px-3 py-2 text-[11px] tabular-nums flex flex-wrap items-center justify-between gap-2 ${AP_STYLE[editFmea.ap].badge}`}
+                    >
+                      <span>
+                        Pratinjau: {editFmea.s} × {editFmea.o} × {editFmea.d} ({editFmea.rpnCategory})
+                      </span>
+                      <span className="font-bold">
+                        RPN {editFmea.rpn} · AP {editFmea.ap}
+                      </span>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditingLogId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs cursor-pointer"
+                      >
+                        Batal
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => commitEditLog(log.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Simpan &amp; Hitung Ulang</span>
+                      </button>
                     </div>
                   </div>
                 );
               }
+
+              const savedSimO = log.simOReductionPct ?? 0;
+              const savedSimD = log.simDReductionPct ?? 0;
+              const savedSim =
+                savedSimO > 0 || savedSimD > 0
+                  ? calculateFMEAMitigation({
+                      s: log.fmeaS ?? log.impactD,
+                      o: log.fmeaO ?? 5,
+                      d: log.fmeaD ?? 5,
+                      oReductionPct: savedSimO,
+                      dReductionPct: savedSimD,
+                    })
+                  : null;
 
               return (
                 <div
@@ -1983,18 +2706,41 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                           Tujuan: {log.goalTitle}
                         </span>
                       )}
-                      <span className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${st.badge}`}>
-                        R = {formatScoreID(log.riskScore)} · {log.category}
-                      </span>
+                      {log.rpn !== undefined && log.actionPriority ? (
+                        <span
+                          className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums ${AP_STYLE[log.actionPriority].badge}`}
+                        >
+                          RPN {log.rpn} · AP {log.actionPriority}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded-md border text-[11px] font-semibold tabular-nums bg-[#F2F3F5] dark:bg-[#2A2C31] text-[#4B5563] dark:text-[#D1D5DB] border-[#E5E7EB] dark:border-[#34363C]">
+                          Snapshot lama (edit untuk hitung RPN)
+                        </span>
+                      )}
                     </div>
                     <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
-                      {formatLogDateID(log.date)} · k/n = {log.k}/{log.n} · p ={' '}
-                      {formatPercentID(log.pUsed)}
-                      {log.useLaplace ? ' (Laplace)' : ''} · m={log.m} · D={log.impactD}
+                      {formatLogDateID(log.date)} · S={log.fmeaS ?? log.impactD}
+                      {log.fmeaO !== undefined && log.fmeaD !== undefined
+                        ? ` · O=${log.fmeaO} · D=${log.fmeaD}`
+                        : ''}
                     </p>
+                    {savedSim && (
+                      <p className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium tabular-nums">
+                        Simulasi turun risiko: O -{savedSimO}% · D -{savedSimD}% → RPN{' '}
+                        {savedSim.newFmea.rpn} (AP {savedSim.newFmea.ap}
+                        {savedSim.rpnDelta < 0 ? `, -${savedSim.rpnReductionPct}%` : ''})
+                      </p>
+                    )}
+                    {log.tempEventsCount && log.tempEventsCount > 0 ? (
+                      <p className="text-[11px] text-amber-800 dark:text-amber-300 tabular-nums">
+                        Termasuk {log.tempEventsCount} kejadian sementara (
+                        {formatBoostDurationID(log.tempTotalMinutes || 0)})
+                        {log.tempEventsSummary ? ` · ${log.tempEventsSummary}` : ''}
+                      </p>
+                    ) : null}
                     {(log.failureReason || log.successReason) && (
                       <p className="text-[11px] text-[#4B5563] dark:text-[#D1D5DB]">
-                        {log.failureReason ? `Terlewat: ${log.failureReason}` : ''}
+                        {log.failureReason ? `Terganggu: ${log.failureReason}` : ''}
                         {log.failureReason && log.successReason ? ' · ' : ''}
                         {log.successReason ? `Berhasil: ${log.successReason}` : ''}
                       </p>
@@ -2016,7 +2762,7 @@ Dengan $D$ = tingkat dampak ($1\\text{–}10$).
                       onClick={() => onDeleteLog(log.id)}
                       aria-label={`Hapus evaluasi ${log.habitName}`}
                       title="Hapus snapshot"
-                      className="p-2 rounded-lg text-[#6B7280] hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 cursor-pointer"
+                      className="p-2 rounded-lg text-[#6B7280] hover:text-[#C93F2E] hover:bg-[#FFF3F1] dark:hover:bg-[#2F1D1B] cursor-pointer"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
