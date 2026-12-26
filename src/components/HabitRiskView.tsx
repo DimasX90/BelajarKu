@@ -53,6 +53,7 @@ import {
 import { AssistantMarkdown } from './AssistantMarkdown';
 import {
   blobToBase64,
+  compressAudioBlobIfNeeded,
   formatRecordingSeconds,
   inferAudioMimeFromFile,
   normalizeAudioMimeType,
@@ -662,9 +663,14 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       setAudioError('Rekaman audio kosong. Coba rekam ulang dan bicara lebih dekat ke mikrofon.');
       return;
     }
-    if (blob.size > 9 * 1024 * 1024) {
+    const customApiKey = geminiApiKey?.trim() || '';
+    const maxBytes = customApiKey ? 15 * 1024 * 1024 : 9 * 1024 * 1024;
+    const maxMbLabel = customApiKey ? '15 MB' : '9 MB';
+    if (blob.size > maxBytes) {
       const sizeMb = (blob.size / (1024 * 1024)).toFixed(1).replace('.', ',');
-      setAudioError(`Ukuran audio terlalu besar (${sizeMb} MB, maks. 9 MB). Coba rekam lebih singkat atau kompres audionya.`);
+      setAudioError(
+        `Ukuran audio terlalu besar (${sizeMb} MB, maks. ${maxMbLabel}). Coba rekam lebih singkat atau kompres audionya.`
+      );
       return;
     }
 
@@ -672,12 +678,15 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     setIsAnalyzingAudio(true);
     const controller = new AbortController();
     const timeoutId = window.setTimeout(() => controller.abort(), 50_000);
+    const VERCEL_SAFE_RAW_BYTES = 3_100_000;
     try {
-      const audioBase64 = await blobToBase64(blob);
-      const mimeType = normalizeAudioMimeType(rawMime || blob.type);
-      const customApiKey = geminiApiKey?.trim() || '';
+      const originalMime = normalizeAudioMimeType(rawMime || blob.type);
+      const originalSizeMb = (blob.size / (1024 * 1024)).toFixed(1).replace('.', ',');
 
-      const runDirectBrowserFallback = async (): Promise<RiskAudioAnalysis> => {
+      const runDirectBrowserFallback = async (
+        targetBase64: string,
+        targetMime: string
+      ): Promise<RiskAudioAnalysis> => {
         const contextLabel = sourceMode === 'goal' ? 'Tujuan' : 'Kebiasaan';
         const safeContextName = activeSourceName.trim() || 'Aktivitas / Kebiasaan pengguna';
         const systemText = `Anda adalah analis risiko perilaku & keselamatan pribadi berbasis FMEA (RPN = S × O × D + AP) yang ramah, objektif, dan berbahasa Indonesia natural.
@@ -705,7 +714,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
                 {
                   role: 'user',
                   parts: [
-                    { inline_data: { mime_type: mimeType, data: audioBase64 } },
+                    { inline_data: { mime_type: targetMime, data: targetBase64 } },
                     { text: promptText },
                   ],
                 },
@@ -735,13 +744,30 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         throw new Error(lastMsg);
       };
 
+      // If file exceeds Vercel's ~4.5 MB body cap and user already has a Gemini API key in Setelan,
+      // send directly to Gemini REST API (supports up to ~15 MB inline audio with zero quality loss).
+      if (customApiKey && blob.size > VERCEL_SAFE_RAW_BYTES) {
+        const directBase64 = await blobToBase64(blob);
+        const directAnalysis = await runDirectBrowserFallback(directBase64, originalMime);
+        setAudioAnalysis(directAnalysis);
+        return;
+      }
+
+      // Otherwise automatically compress oversized audio in-browser before uploading to the server.
+      const prepared =
+        blob.size > VERCEL_SAFE_RAW_BYTES
+          ? await compressAudioBlobIfNeeded(blob, VERCEL_SAFE_RAW_BYTES, 8000)
+          : { blob, mimeType: originalMime, wasCompressed: false };
+      const uploadBase64 = await blobToBase64(prepared.blob);
+      const uploadMime = prepared.mimeType;
+
       const response = await fetch('/api/ai/risk-audio', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          audioBase64,
-          mimeType,
+          audioBase64: uploadBase64,
+          mimeType: uploadMime,
           contextName: activeSourceName,
           contextType: sourceMode,
           customApiKey: customApiKey || undefined,
@@ -761,10 +787,13 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
           customApiKey &&
           (response.status === 404 ||
             response.status === 405 ||
+            response.status === 413 ||
             response.status === 501 ||
             response.status === 503)
         ) {
-          const directAnalysis = await runDirectBrowserFallback();
+          const origBase64 =
+            prepared.wasCompressed ? await blobToBase64(blob) : uploadBase64;
+          const directAnalysis = await runDirectBrowserFallback(origBase64, originalMime);
           setAudioAnalysis(directAnalysis);
           return;
         }
@@ -778,7 +807,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         }
         if (response.status === 413) {
           throw new Error(
-            'Ukuran audio terlalu besar untuk dikirim ke server (HTTP 413). Coba rekam lebih singkat atau kompres audionya.'
+            `Ukuran audio (${originalSizeMb} MB) melebihi batas kirim server (HTTP 413, maks. ~3,1 MB). Rekam lebih singkat (±2 menit) atau isi Gemini API Key di tab Setelan agar file hingga 15 MB bisa dikirim langsung.`
           );
         }
         if (response.status === 504 || response.status === 408) {
@@ -834,9 +863,16 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         'audio/ogg;codecs=opus',
       ];
       const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
-      const recorder = supportedType
-        ? new MediaRecorder(stream, { mimeType: supportedType })
-        : new MediaRecorder(stream);
+      let recorder: MediaRecorder;
+      try {
+        recorder = supportedType
+          ? new MediaRecorder(stream, { mimeType: supportedType, audioBitsPerSecond: 32_000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
+      } catch {
+        recorder = supportedType
+          ? new MediaRecorder(stream, { mimeType: supportedType })
+          : new MediaRecorder(stream);
+      }
 
       recorder.ondataavailable = (event) => {
         if (event.data && event.data.size > 0) {

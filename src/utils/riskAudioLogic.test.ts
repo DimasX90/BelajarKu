@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   clampFmeaScore,
+  encodeMonoWavPcm16,
   formatRecordingSeconds,
   inferAudioMimeFromFile,
   normalizeAudioMimeType,
@@ -67,4 +68,21 @@ test('parseRiskAudioAnalysis parses fenced JSON and clamps scores safely', () =>
   assert.equal(parsed.failureReasons, 'lelah, orang ngebut');
   assert.equal(parsed.successReasons, 'menarik napas sebentar');
   assert.equal(parseRiskAudioAnalysis('not json at all'), null);
+});
+
+test('encodeMonoWavPcm16 emits valid mono RIFF/WAVE header and clamps samples', () => {
+  const samples = new Float32Array([-2, -0.5, 0, 0.5, 2]);
+  const buf = encodeMonoWavPcm16(samples, 8000);
+  const view = new DataView(buf);
+  const ascii = (start: number, len: number) =>
+    String.fromCharCode(...new Uint8Array(buf, start, len));
+
+  assert.equal(buf.byteLength, 44 + samples.length * 2);
+  assert.equal(ascii(0, 4), 'RIFF');
+  assert.equal(ascii(8, 4), 'WAVE');
+  assert.equal(ascii(36, 4), 'data');
+  assert.equal(view.getUint16(22, true), 1); // mono
+  assert.equal(view.getUint32(24, true), 8000); // sample rate
+  assert.equal(view.getInt16(44, true), -32768);
+  assert.equal(view.getInt16(44 + 8, true), 32767);
 });

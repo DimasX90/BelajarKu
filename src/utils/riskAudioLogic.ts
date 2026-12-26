@@ -139,3 +139,84 @@ export function blobToBase64(blob: Blob): Promise<string> {
     reader.readAsDataURL(blob);
   });
 }
+
+export function encodeMonoWavPcm16(samples: Float32Array, sampleRate: number): ArrayBuffer {
+  const safeRate = Math.max(8000, Math.round(sampleRate));
+  const dataLength = samples.length * 2;
+  const buffer = new ArrayBuffer(44 + dataLength);
+  const view = new DataView(buffer);
+
+  const writeStr = (offset: number, text: string) => {
+    for (let i = 0; i < text.length; i++) {
+      view.setUint8(offset + i, text.charCodeAt(i));
+    }
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataLength, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, safeRate, true);
+  view.setUint32(28, safeRate * 2, true); // Byte rate
+  view.setUint16(32, 2, true); // Block align
+  view.setUint16(34, 16, true); // Bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, dataLength, true);
+
+  let offset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+    offset += 2;
+  }
+
+  return buffer;
+}
+
+export async function compressAudioBlobIfNeeded(
+  blob: Blob,
+  maxTargetBytes = 3_100_000,
+  targetSampleRate = 8000
+): Promise<{ blob: Blob; mimeType: string; wasCompressed: boolean }> {
+  const originalMime = normalizeAudioMimeType(blob.type);
+  if (blob.size <= maxTargetBytes || typeof window === 'undefined') {
+    return { blob, mimeType: originalMime, wasCompressed: false };
+  }
+
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx || typeof OfflineAudioContext === 'undefined') {
+    return { blob, mimeType: originalMime, wasCompressed: false };
+  }
+
+  let audioCtx: AudioContext | null = null;
+  try {
+    const arrayBuffer = await blob.arrayBuffer();
+    audioCtx = new AudioCtx();
+    const decoded = await audioCtx.decodeAudioData(arrayBuffer.slice(0));
+    const totalFrames = Math.max(1, Math.ceil(decoded.duration * targetSampleRate));
+    const offlineCtx = new OfflineAudioContext(1, totalFrames, targetSampleRate);
+    const source = offlineCtx.createBufferSource();
+    source.buffer = decoded;
+    source.connect(offlineCtx.destination);
+    source.start(0);
+    const rendered = await offlineCtx.startRendering();
+    const wavBuffer = encodeMonoWavPcm16(rendered.getChannelData(0), targetSampleRate);
+    const wavBlob = new Blob([wavBuffer], { type: 'audio/wav' });
+
+    if (wavBlob.size < blob.size) {
+      return { blob: wavBlob, mimeType: 'audio/wav', wasCompressed: true };
+    }
+    return { blob, mimeType: originalMime, wasCompressed: false };
+  } catch {
+    return { blob, mimeType: originalMime, wasCompressed: false };
+  } finally {
+    if (audioCtx) {
+      void audioCtx.close().catch(() => undefined);
+    }
+  }
+}
