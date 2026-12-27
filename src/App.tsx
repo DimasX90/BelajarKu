@@ -1761,6 +1761,9 @@ export default function App() {
                   completedSessions={pomodoro.completedSessions}
                   ringingPhase={pomodoro.ringingPhase}
                   notificationPermission={pomodoro.notificationPermission}
+                  wakeLockSupported={pomodoro.wakeLockSupported}
+                  keepScreenAwake={pomodoro.keepScreenAwake}
+                  onSetKeepScreenAwake={pomodoro.setKeepScreenAwake}
                   onChangeTarget={pomodoro.changeTarget}
                   onSwitchPhase={pomodoro.switchPhase}
                   onToggleRun={pomodoro.toggleRun}

@@ -37,6 +37,9 @@ interface PomodoroViewProps {
   completedSessions: number;
   ringingPhase: PomodoroPhase | null;
   notificationPermission: AppNotificationPermission;
+  wakeLockSupported?: boolean;
+  keepScreenAwake?: boolean;
+  onSetKeepScreenAwake?: (enabled: boolean) => void;
   onChangeTarget: (target: PomodoroTarget) => void;
   onSwitchPhase: (phase: PomodoroPhase) => void;
   onToggleRun: () => void;
@@ -68,6 +71,9 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
   completedSessions,
   ringingPhase,
   notificationPermission,
+  wakeLockSupported = false,
+  keepScreenAwake = false,
+  onSetKeepScreenAwake,
   onChangeTarget,
   onSwitchPhase,
   onToggleRun,
@@ -291,30 +297,45 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
           </p>
 
           {/* Background execution & notification status bar */}
-          <div className="mt-3 w-full max-w-md rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F9FAFB] dark:bg-[#24262B] px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs">
-            <div className="text-[#4B5563] dark:text-[#D1D5DB] leading-snug">
-              {isRunning && estimatedEndLabel ? (
-                <span>
-                  Berjalan di latar belakang · alarm pukul{' '}
-                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">{estimatedEndLabel}</strong>
-                </span>
-              ) : notificationPermission === 'granted' ? (
-                <span>Notifikasi latar belakang aktif saat berpindah tab atau aplikasi.</span>
-              ) : (
-                <span>Timer tetap berjalan saat pindah tab; izinkan notifikasi untuk alarm di luar aplikasi.</span>
+          <div className="mt-3 w-full max-w-md rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F9FAFB] dark:bg-[#24262B] px-3.5 py-2.5 space-y-2 text-xs">
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-[#4B5563] dark:text-[#D1D5DB] leading-snug">
+                {isRunning && estimatedEndLabel ? (
+                  <span>
+                    Aktif di latar belakang · alarm pukul{' '}
+                    <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
+                      {estimatedEndLabel}
+                    </strong>
+                    . Biarkan tetap di daftar aplikasi terbaru (jangan diusap tutup).
+                  </span>
+                ) : notificationPermission === 'granted' ? (
+                  <span>
+                    Alarm &amp; notifikasi latar belakang siap. Jangan usap tutup aplikasi dari
+                    daftar terbaru saat timer berjalan.
+                  </span>
+                ) : (
+                  <span>
+                    Timer tetap berjalan di latar belakang; izinkan notifikasi agar alarm muncul di
+                    luar aplikasi.
+                  </span>
+                )}
+              </div>
+
+              {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+                <button
+                  type="button"
+                  onClick={onRequestBackgroundNotifications}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#DE4C3A]/10 text-[#DE4C3A] font-semibold hover:bg-[#DE4C3A]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span>{notificationPermission === 'denied' ? 'Cek Izin' : 'Izinkan Notif'}</span>
+                </button>
               )}
             </div>
-
-            {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
-              <button
-                type="button"
-                onClick={onRequestBackgroundNotifications}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#DE4C3A]/10 text-[#DE4C3A] font-semibold hover:bg-[#DE4C3A]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Bell className="w-3.5 h-3.5" />
-                <span>{notificationPermission === 'denied' ? 'Cek Izin' : 'Izinkan Notif'}</span>
-              </button>
-            )}
+            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-relaxed">
+              Tips Android: agar tidak dihentikan hemat baterai, atur baterai{' '}
+              <strong>BelajarKu / Chrome</strong> ke <strong>Tidak Dibatasi</strong>.
+            </p>
           </div>
         </div>
 
@@ -468,6 +489,20 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
                 className="w-4 h-4 accent-[#DE4C3A]"
               />
             </label>
+
+            {wakeLockSupported && onSetKeepScreenAwake && (
+              <label className="flex items-center justify-between gap-3 pt-1 border-t border-[#F0F1F4] dark:border-[#2A2C31] cursor-pointer">
+                <span className="text-xs text-[#4B5563] dark:text-[#D1D5DB]">
+                  Jaga layar tetap menyala saat fokus
+                </span>
+                <input
+                  type="checkbox"
+                  checked={keepScreenAwake}
+                  onChange={(e) => onSetKeepScreenAwake(e.target.checked)}
+                  className="w-4 h-4 accent-[#DE4C3A]"
+                />
+              </label>
+            )}
           </div>
         </div>
       </div>

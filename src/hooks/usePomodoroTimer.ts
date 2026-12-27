@@ -9,6 +9,7 @@ import {
   stopPomodoroAlarmLoop,
   triggerHapticPulse,
   unlockPomodoroAudio,
+  updateBackgroundMediaPosition,
 } from '../utils/audio';
 import {
   type AppNotificationPermission,
@@ -183,6 +184,11 @@ export function usePomodoroTimer({
   const [notificationPermission, setNotificationPermission] = useState<AppNotificationPermission>(() =>
     getNotificationPermissionState()
   );
+  const [wakeLockSupported] = useState<boolean>(
+    () => typeof navigator !== 'undefined' && 'wakeLock' in navigator
+  );
+  const [keepScreenAwake, setKeepScreenAwake] = useState<boolean>(false);
+  const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(null);
 
   // Refs for stable access inside workers/timers/mediaSession callbacks
   const stateRef = useRef(state);
@@ -255,6 +261,9 @@ export function usePomodoroTimer({
   const dismissAlarm = useCallback(() => {
     stopPomodoroAlarmLoop();
     setRingingPhase(null);
+    if (!stateRef.current.isRunning) {
+      stopBackgroundAudioKeepAlive();
+    }
   }, []);
 
   const getTargetLabel = useCallback((target: PomodoroTarget): string => {
@@ -288,11 +297,28 @@ export function usePomodoroTimer({
 
       if (!current.isMuted) {
         setRingingPhase(finishedPhase);
+        // Keep audio focus alive on Android until alarm ends or is dismissed
+        startBackgroundAudioKeepAlive({
+          title:
+            finishedPhase === 'focus'
+              ? '🔔 Waktu Fokus Selesai!'
+              : '🔔 Waktu Istirahat Selesai!',
+          subtitle: `${targetLabel} · Ketuk Jeda/Stop untuk matikan alarm`,
+          onPlay: () => dismissAlarm(),
+          onPause: () => dismissAlarm(),
+          onStop: () => dismissAlarm(),
+        });
         startPomodoroAlarmLoop(false, () => {
           setRingingPhase(null);
+          if (!stateRef.current.isRunning) {
+            stopBackgroundAudioKeepAlive();
+          }
         });
       } else {
         triggerHapticPulse(true);
+        if (!current.autoTransition) {
+          stopBackgroundAudioKeepAlive();
+        }
       }
 
       const todayKey = getLocalDateKey();
@@ -300,10 +326,6 @@ export function usePomodoroTimer({
       const nextSeconds =
         (nextPhase === 'focus' ? current.focusMinutes : current.breakMinutes) * 60;
       const nextAutoEnd = current.autoTransition ? Date.now() + nextSeconds * 1000 : null;
-
-      if (!current.autoTransition) {
-        stopBackgroundAudioKeepAlive();
-      }
 
       setState((prev) => ({
         ...prev,
@@ -342,7 +364,7 @@ export function usePomodoroTimer({
         });
       }
     },
-    [getTargetLabel]
+    [dismissAlarm, getTargetLabel]
   );
 
   const toggleRun = useCallback(() => {
@@ -408,19 +430,100 @@ export function usePomodoroTimer({
   }, [state.isRunning, state.secondsLeft, state.phase, ringingPhase]);
 
   useEffect(() => {
+    if (ringingPhase) {
+      return;
+    }
     if (!state.isRunning || state.endTime === null) {
       stopBackgroundAudioKeepAlive();
       return;
     }
 
+    const totalSec = (state.phase === 'focus' ? state.focusMinutes : state.breakMinutes) * 60;
+    const elapsedSec = Math.max(0, totalSec - stateRef.current.secondsLeft);
     const phaseTitle = state.phase === 'focus' ? 'Fokus Belajar' : 'Istirahat Sejenak';
     startBackgroundAudioKeepAlive({
       title: `${phaseTitle} · Selesai ${formatFinishClock(state.endTime)}`,
       subtitle: `${getTargetLabel(state.target)} · BelajarKu`,
+      durationSeconds: totalSec,
+      elapsedSeconds: elapsedSec,
       onPlay: () => toggleRunRef.current(),
       onPause: () => toggleRunRef.current(),
+      onStop: () => resetTimerRef.current(),
     });
-  }, [state.isRunning, state.endTime, state.phase, state.target, getTargetLabel]);
+  }, [
+    state.isRunning,
+    state.endTime,
+    state.phase,
+    state.target,
+    state.focusMinutes,
+    state.breakMinutes,
+    ringingPhase,
+    getTargetLabel,
+  ]);
+
+  useEffect(() => {
+    if (!state.isRunning || state.endTime === null || ringingPhase) return;
+    const totalSec = (state.phase === 'focus' ? state.focusMinutes : state.breakMinutes) * 60;
+    const elapsedSec = Math.max(0, totalSec - state.secondsLeft);
+    updateBackgroundMediaPosition(totalSec, elapsedSec);
+  }, [
+    state.isRunning,
+    state.endTime,
+    state.phase,
+    state.focusMinutes,
+    state.breakMinutes,
+    state.secondsLeft,
+    ringingPhase,
+  ]);
+
+  // Optional Screen Wake Lock when user enables "Layar Tetap Aktif"
+  useEffect(() => {
+    if (!wakeLockSupported) return;
+    let cancelled = false;
+
+    const releaseWakeLock = async () => {
+      if (wakeLockSentinelRef.current) {
+        try {
+          await wakeLockSentinelRef.current.release();
+        } catch {
+          // ignore release errors
+        }
+        wakeLockSentinelRef.current = null;
+      }
+    };
+
+    const requestWakeLock = async () => {
+      if (!keepScreenAwake || !state.isRunning || document.visibilityState !== 'visible') {
+        await releaseWakeLock();
+        return;
+      }
+      if (wakeLockSentinelRef.current) return;
+      try {
+        const nav = navigator as unknown as {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        const sentinel = await nav.wakeLock?.request('screen');
+        if (sentinel && !cancelled) {
+          wakeLockSentinelRef.current = sentinel;
+        } else if (sentinel) {
+          await sentinel.release();
+        }
+      } catch {
+        // OS denied wake lock (e.g. battery saver)
+      }
+    };
+
+    void requestWakeLock();
+    const onVisibility = () => {
+      void requestWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      void releaseWakeLock();
+    };
+  }, [keepScreenAwake, state.isRunning, wakeLockSupported]);
 
   // Background countdown engine: Web Worker + exact setTimeout + interval + visibility/focus sync
   useEffect(() => {
@@ -562,6 +665,9 @@ export function usePomodoroTimer({
     }));
   }, [dismissAlarm]);
 
+  const resetTimerRef = useRef(resetTimer);
+  resetTimerRef.current = resetTimer;
+
   const applyManualDurations = useCallback(
     (nextFocus: number, nextBreak: number) => {
       const safeF = Math.max(1, Math.min(120, nextFocus));
@@ -683,6 +789,9 @@ export function usePomodoroTimer({
     completedSessions: state.completedSessions,
     ringingPhase,
     notificationPermission,
+    wakeLockSupported,
+    keepScreenAwake,
+    setKeepScreenAwake,
     changeTarget,
     switchPhase,
     toggleRun,
