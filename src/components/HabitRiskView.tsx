@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
+  BookOpen,
   Brain,
   CheckCircle2,
   Clock,
@@ -304,8 +305,30 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   const [failureReason, setFailureReason] = useState('');
   const [successReason, setSuccessReason] = useState('');
 
-  // Educational disclosure
+  // Educational formula guide modal
   const [showFormulaInfo, setShowFormulaInfo] = useState(false);
+  const [formulaTab, setFormulaTab] = useState<'risk' | 'habit' | 'guide'>('risk');
+
+  const openFormulaModal = (tab: 'risk' | 'habit' | 'guide' = 'risk') => {
+    setFormulaTab(tab);
+    setShowFormulaInfo(true);
+  };
+
+  useEffect(() => {
+    if (!showFormulaInfo) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowFormulaInfo(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showFormulaInfo]);
 
   // Audio AI Risk Analysis (supports up to 4 audio clips combined)
   const [isRecordingAudio, setIsRecordingAudio] = useState(false);
@@ -1500,211 +1523,13 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
           </div>
           <button
             type="button"
-            onClick={() => setShowFormulaInfo((v) => !v)}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer"
+            onClick={() => openFormulaModal('risk')}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-[#F8FAFC] dark:bg-[#23252A] text-xs font-medium text-[#1E3A5F] dark:text-sky-300 hover:bg-[#EEF2F7] dark:hover:bg-[#2A2D34] cursor-pointer"
           >
-            <Info className="w-3.5 h-3.5 text-[#3B5998] dark:text-sky-400" />
-            <span>{showFormulaInfo ? 'Tutup Rumus' : 'Pelajari Rumus'}</span>
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Menu Rumus</span>
           </button>
         </div>
-
-        {showFormulaInfo && (
-          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F8FAFC] dark:bg-[#18191A] p-4 space-y-3 overflow-x-auto">
-            <AssistantMarkdown
-              content={`### Daftar Simbol
-| Simbol | Arti |
-| :--- | :--- |
-| $S$ | **Severity (Keparahan / Dampak)** jika terjadi ($1\\text{–}10$) |
-| $O$ | **Occurrence (Kemungkinan Terjadi)** seberapa sering muncul ($1\\text{–}10$) |
-| $D$ | **Detection (Kesulitan Deteksi)** sebelum terjadi ($1\\text{–}10$) |
-| $\\text{RPN}$ | **Risk Priority Number** — angka gabungan risiko ($1\\text{–}1.000$) |
-| **AP** | **Action Priority** — prioritas tindakan standar AIAG–VDA (**H / M / L**) |
-
----
-
-### 1. Rumus Utama: RPN + AP
-$$\\text{RPN} = S \\times O \\times D$$
-Makin **kecil** nilainya, makin aman dan terkendali.
-
-| Kategori RPN | Rentang Nilai | Arti |
-| :--- | :--- | :--- |
-| **Rendah** | $< 100$ | Terkendali — cukup dipantau rutin |
-| **Sedang** | $100 - 199$ | Perlu perhatian & perbaikan pencegahan |
-| **Tinggi** | $\\ge 200$ | Risiko besar — prioritaskan tindakan |
-
----
-
-### 2. Skala Keparahan / Dampak ($S$, $1\\text{–}10$)
-| $S$ | Tingkat | Keterangan / Dampak |
-| :--- | :--- | :--- |
-| $1$ | Tidak terasa | Hampir tidak ada akibat jika terlewat sekali |
-| $2$ | Sangat ringan | Sedikit mengganggu ritme, mudah ditutup hari ini |
-| $3$ | Ringan | Fokus turun sebentar, target harian tetap aman |
-| $4$ | Agak rendah | Mengurangi progres kecil pada target minggu ini |
-| $5$ | Sedang | Mulai menghambat konsistensi atau perlu kerja ekstra |
-| $6$ | Cukup berat | Progres mundur jelas, risiko mengulang keesokan hari |
-| $7$ | Berat | Mengganggu target penting atau merusak *streak* utama |
-| $8$ | Sangat berat | Berdampak besar pada tujuan utama minggu ini |
-| $9$ | Kritis | Konsekuensi serius pada komitmen / keselamatan |
-| $10$ | Maksimal | Dampak paling fatal pada keselamatan atau tujuan utama |
-
-### 3. Skala Kemungkinan Terjadi ($O$, $1\\text{–}10$)
-| $O$ | Tingkat | Keterangan |
-| :--- | :--- | :--- |
-| $1$ | Hampir tidak pernah | Sangat langka terjadi |
-| $2$ | Sangat jarang | Sesekali muncul dalam waktu lama |
-| $3$ | Jarang | Kadang terjadi tapi tidak berpola |
-| $4$ | Agak rendah | Terjadi beberapa kali saat kondisi lelah/ramai |
-| $5$ | Sedang rendah | Cukup mungkin terjadi tanpa antisipasi |
-| $6$ | Sedang | Lumayan sering muncul dalam rutinitas |
-| $7$ | Cukup tinggi | Sering muncul bila fokus terpecah |
-| $8$ | Tinggi | Hampir rutin muncul pada situasi tertentu |
-| $9$ | Sangat tinggi | Sangat sering terjadi dan sulit dihindari |
-| $10$ | Hampir pasti | Hampir selalu terjadi setiap menghadapi situasi ini |
-
-### 4. Skala Kesulitan Deteksi ($D$, $1\\text{–}10$)
-| $D$ | Tingkat | Keterangan / Cara Menyadari Pemicu |
-| :--- | :--- | :--- |
-| $1$ | Hampir pasti disadari | Ada pengingat otomatis, alarm, dan tanda sangat jelas |
-| $2$ | Sangat mudah disadari | Tanda pengingat selalu terlihat jelas di depan mata |
-| $3$ | Mudah disadari | Rutinitas jelas, mudah tahu kapan mulai lengah |
-| $4$ | Cukup mudah disadari | Biasanya sadar lebih awal jika tidak sedang tergesa |
-| $5$ | Sedang | Kadang sadar, kadang terlewat saat jadwal padat |
-| $6$ | Agak sulit disadari | Sering baru sadar saat situasi sudah berlangsung |
-| $7$ | Sulit disadari | Pemicu halus/tersembunyi dan tanda kurang membantu |
-| $8$ | Sangat sulit disadari | Hampir selalu terlewat sebelum sadar sudah terdampak |
-| $9$ | Hampir tak terlihat | Terjadi spontan tanpa tanda peringatan yang jelas |
-| $10$ | Tidak terdeteksi | Sama sekali tidak sadar sampai kejadian sudah terjadi |
-
-### 5. Prioritas Tindakan — AP (Standar AIAG–VDA)
-| Level AP | Arti & Saran |
-| :--- | :--- |
-| **Tinggi (H)** | Wajib segera ditangani (prioritas utama) |
-| **Sedang (M)** | Perlu perhatian & perbaikan pencegahan |
-| **Rendah (L)** | Terkendali — cukup dipantau rutin |
-
-*Mengapa perlu **AP** selain **RPN**? Karena dampak sangat berat (mis. $S=10,\\; O=2,\\; D=8 \\to \\text{RPN}=160$) tetap berprioritas **Tinggi (H)** agar risiko berbahaya tidak terabaikan.*
-
----
-
-### 6. Kerentanan Sementara & Skor Final Gabungan
-Saat ada situasi khusus (mis. keluar rumah) dengan kenaikan $b\\%$:
-$$O_{\\text{kejadian}} = \\min\\!\\left(10,\\; O \\times \\left(1 + \\frac{b}{100}\\right)\\right)$$
-Jika kejadian disimpan hari ini, nilai $O$ final dihitung dengan **rata-rata tertimbang durasi** terhadap jendela waktu $T$ ($60$, $720$, atau $1.440$ menit):
-$$O_{\\text{final}} = \\frac{t_{\\text{normal}} \\cdot O + \\sum (t_i \\cdot O_i)}{t_{\\text{normal}} + \\sum t_i}$$
-- $t_{\\text{normal}} = \\max(0,\\; T - \\sum t_i)$ adalah sisa waktu kondisi normal.
-- Kemudian dihitung ulang: $\\text{RPN}_{\\text{final}} = S \\times O_{\\text{final}} \\times D$ dan **AP**.
-
-### 7. Simulasi "Turunkan Risiko"
-$$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\left(1 - \\frac{r_O}{100}\\right)\\right)\\right), \\quad D_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(D \\times \\left(1 - \\frac{r_D}{100}\\right)\\right)\\right)$$
-- **Rumus \`%\` untuk O dan D sama persis**, dan batas minimal skornya **1**.
-- **S (Keparahan)** tetap sama karena dampak bahaya dasarnya tidak berubah hanya dengan pencegahan.
-- **Perbedaan arti & efeknya**:
-  - $r_O$: pengurangan kemungkinan terjadinya pemicu.
-  - $r_D$: pengurangan kesulitan deteksi / seberapa cepat kamu sadar (alarm, checklist, pengingat).
-  - Pada **RPN**, O dan D berpengaruh sama besar; pada **AP**, menurunkan **O** biasanya lebih kuat menurunkan level prioritas daripada hanya menurunkan **D** saat **S** tinggi.
-
-**Patokan angka pasti (nilai awal 10):** setiap turun **10%** = turun **1 poin** (lihat tabel tepat di bawah panduan ini).
-
----
-
-### 8. Contoh Hitungan Data Anda Saat Ini
-- Nilai dipilih: $S = ${fmeaEffective.s}$, $O = ${fmeaEffective.o}${
-  activeBoostPct > 0 ? ` (normal ${fmeaO}, naik sementara +${activeBoostPct}%)` : ''
-}$, $D = ${fmeaEffective.d}$.
-- **RPN**: $${fmeaEffective.s} \\times ${fmeaEffective.o} \\times ${fmeaEffective.d} = \\mathbf{${fmeaEffective.rpn}}$ (**${fmeaEffective.rpnCategory}**) · **AP = ${fmeaEffective.apLabel}**.${
-  todayTempEvents.length > 0
-    ? `\n- **Dengan ${todayTempEvents.length} kejadian sementara hari ini** (${windowLabel}): $O_{\\text{final}} = ${formatDecimalID(combinedFmea.oFinalRaw, 2)} \\to ${combinedFmea.oFinalRounded}$, $\\text{RPN}_{\\text{final}} = \\mathbf{${combinedFmea.fmeaFinal.rpn}}$ (**${combinedFmea.fmeaFinal.rpnCategory}**), **AP = ${combinedFmea.fmeaFinal.apLabel}**.`
-    : ''
-}`}
-            />
-
-            {/* Clean exact base-10 conversion guide */}
-            <div className="mt-4 pt-3.5 border-t border-[#E5E7EB] dark:border-[#2E3035] space-y-2.5">
-              <div>
-                <h4 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-                  Panduan Angka Pasti Pengurangan (Patokan Nilai Awal 10)
-                </h4>
-                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
-                  Gunakan angka bulat kelipatan <strong>10%</strong>. Persentase <strong>O</strong> dan <strong>D</strong> boleh diisi berbeda sesuai tindakanmu.
-                </p>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22]">
-                <table className="w-full text-[11px] text-left">
-                  <thead className="bg-[#F5F6F8] dark:bg-[#23252A] text-[#4B5563] dark:text-[#D1D5DB]">
-                    <tr>
-                      <th className="px-2.5 py-2 font-semibold whitespace-nowrap">%</th>
-                      <th className="px-2 py-2 font-semibold whitespace-nowrap text-center">
-                        Skor
-                      </th>
-                      <th className="px-2.5 py-2 font-semibold">Contoh untuk O (cegah)</th>
-                      <th className="px-2.5 py-2 font-semibold">Contoh untuk D (deteksi)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] tabular-nums">
-                    {BASE_10_REDUCTION_GUIDE.map((row) => (
-                      <tr key={row.pct}>
-                        <td className="px-2.5 py-2 font-bold text-[#1E3A5F] dark:text-sky-300 whitespace-nowrap">
-                          {row.pct}%
-                        </td>
-                        <td className="px-2 py-2 font-bold text-center text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
-                          {row.score}
-                        </td>
-                        <td className="px-2.5 py-2 text-[#4B5563] dark:text-[#D1D5DB]">
-                          {row.noteO}
-                        </td>
-                        <td className="px-2.5 py-2 text-[#4B5563] dark:text-[#D1D5DB]">
-                          {row.noteD}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-
-            {/* Section 9: Habit Behavior Formulas & Psychology Link */}
-            <div className="mt-4 pt-3.5 border-t border-[#E5E7EB] dark:border-[#2E3035] space-y-2">
-              <h4 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
-                9. Rumus Kebiasaan &amp; Kaitan Psikologi Perilaku
-              </h4>
-              <div className="space-y-1.5 text-[11px] leading-relaxed text-[#4B5563] dark:text-[#D1D5DB]">
-                <p>
-                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
-                    Model Perilaku Fogg (B = M × A × P):
-                  </strong>{' '}
-                  skor perilaku dinormalisasi ke 0–100 dengan{' '}
-                  <span className="font-mono font-semibold text-[#1E3A5F] dark:text-sky-300">
-                    (M × A × P) ÷ 10
-                  </span>
-                  . <strong>M</strong> = Motivasi, <strong>A</strong> = Kemampuan/Kemudahan,{' '}
-                  <strong>P</strong> = Pemicu. Bila salah satu nol/sangat rendah, kebiasaan sulit
-                  terjadi — baik untuk menahan risiko maupun membangun kebiasaan positif.
-                </p>
-                <p>
-                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
-                    Kurva Otomatisasi Lally:
-                  </strong>{' '}
-                  <span className="font-mono font-semibold text-[#1E3A5F] dark:text-sky-300">
-                    A(t) = 1 − e^(−t / 22)
-                  </span>
-                  . Menunjukkan seberapa otomatis suatu pola berjalan setelah <strong>t</strong> hari
-                  pengulangan (rata-rata mencapai ~95% di hari ke-66).
-                </p>
-                <p>
-                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
-                    Hubungan ke S, O, D:
-                  </strong>{' '}
-                  Pemicu kuat (<strong>P</strong>) menaikkan <strong>O</strong> (sering terjadi);{' '}
-                  kebiasaan otomatis tinggi membuat tanda awal mudah terlewat (<strong>D</strong>{' '}
-                  tinggi); dampak berat (<strong>S</strong> tinggi) memicu respons waspada cepat di
-                  otak emosional. Konten ini bersifat edukatif, bukan diagnosis klinis.
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
 
         {/* Voice / Audio AI Risk Analysis */}
         <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-3">
@@ -2122,29 +1947,40 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
             </div>
           </div>
 
-          <div className="inline-flex rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F5F6F8] dark:bg-[#18191A] p-0.5 text-[11px] font-semibold">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setBehaviorLens('prevent')}
-              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                behaviorLens === 'prevent'
-                  ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
-                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
-              }`}
+              onClick={() => openFormulaModal('habit')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-[#F8FAFC] dark:bg-[#23252A] text-[11px] font-medium text-[#1E3A5F] dark:text-sky-300 hover:bg-[#EEF2F7] dark:hover:bg-[#2A2D34] cursor-pointer"
             >
-              Cegah Risiko
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>Menu Rumus</span>
             </button>
-            <button
-              type="button"
-              onClick={() => setBehaviorLens('build')}
-              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                behaviorLens === 'build'
-                  ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
-                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
-              }`}
-            >
-              Bangun Kebiasaan
-            </button>
+
+            <div className="inline-flex rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F5F6F8] dark:bg-[#18191A] p-0.5 text-[11px] font-semibold">
+              <button
+                type="button"
+                onClick={() => setBehaviorLens('prevent')}
+                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                  behaviorLens === 'prevent'
+                    ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                    : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+                }`}
+              >
+                Cegah Risiko
+              </button>
+              <button
+                type="button"
+                onClick={() => setBehaviorLens('build')}
+                className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                  behaviorLens === 'build'
+                    ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                    : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+                }`}
+              >
+                Bangun Kebiasaan
+              </button>
+            </div>
           </div>
         </div>
 
@@ -3519,29 +3355,40 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                           </div>
                         </div>
 
-                        <div className="inline-flex rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F5F6F8] dark:bg-[#18191A] p-0.5 text-[10px] font-semibold">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             type="button"
-                            onClick={() => setEditBehaviorLens('prevent')}
-                            className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                              editBehaviorLens === 'prevent'
-                                ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
-                                : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                            }`}
+                            onClick={() => openFormulaModal('habit')}
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-[#F8FAFC] dark:bg-[#23252A] text-[10px] font-medium text-[#1E3A5F] dark:text-sky-300 hover:bg-[#EEF2F7] dark:hover:bg-[#2A2D34] cursor-pointer"
                           >
-                            Cegah Risiko
+                            <BookOpen className="w-3 h-3" />
+                            <span>Rumus</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditBehaviorLens('build')}
-                            className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
-                              editBehaviorLens === 'build'
-                                ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
-                                : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                            }`}
-                          >
-                            Bangun Kebiasaan
-                          </button>
+
+                          <div className="inline-flex rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F5F6F8] dark:bg-[#18191A] p-0.5 text-[10px] font-semibold">
+                            <button
+                              type="button"
+                              onClick={() => setEditBehaviorLens('prevent')}
+                              className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                                editBehaviorLens === 'prevent'
+                                  ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                                  : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                              }`}
+                            >
+                              Cegah Risiko
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditBehaviorLens('build')}
+                              className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${
+                                editBehaviorLens === 'build'
+                                  ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                                  : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                              }`}
+                            >
+                              Bangun Kebiasaan
+                            </button>
+                          </div>
                         </div>
                       </div>
 
@@ -3963,6 +3810,337 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
           </div>
         )}
       </section>
+
+      {/* Dedicated Formula Guide Modal / Bottom Sheet */}
+      {showFormulaInfo && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-[2px] p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="formula-guide-title"
+          onClick={() => setShowFormulaInfo(false)}
+        >
+          <div
+            className="w-full max-w-2xl max-h-[88vh] sm:max-h-[85vh] rounded-t-2xl sm:rounded-2xl bg-white dark:bg-[#1E1F22] border border-[#E5E7EB] dark:border-[#2E3035] shadow-2xl flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 border-b border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#EEF2F7] dark:bg-sky-950/50 text-[#1E3A5F] dark:text-sky-300 flex items-center justify-center shrink-0">
+                  <BookOpen className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    id="formula-guide-title"
+                    className="text-sm font-bold text-[#1F2329] dark:text-[#F3F4F6] truncate"
+                  >
+                    Menu Rumus &amp; Skala
+                  </h3>
+                  <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] truncate">
+                    Analisis Risiko (S, O, D) · Kebiasaan &amp; Psikologi
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFormulaInfo(false)}
+                aria-label="Tutup menu rumus"
+                className="p-1.5 rounded-xl text-[#6B7280] hover:bg-[#EAECEF] dark:hover:bg-[#2A2C31] cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Segmented Tab Switcher */}
+            <div className="shrink-0 px-4 sm:px-5 py-2.5 border-b border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22]">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F5F6F8] dark:bg-[#18191A] text-[11px] sm:text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setFormulaTab('risk')}
+                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    formulaTab === 'risk'
+                      ? 'bg-white dark:bg-[#2A2C31] text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                      : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+                  }`}
+                >
+                  Rumus Risiko
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormulaTab('habit')}
+                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    formulaTab === 'habit'
+                      ? 'bg-white dark:bg-[#2A2C31] text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                      : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+                  }`}
+                >
+                  Rumus Kebiasaan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFormulaTab('guide')}
+                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate ${
+                    formulaTab === 'guide'
+                      ? 'bg-white dark:bg-[#2A2C31] text-[#1E3A5F] dark:text-sky-300 shadow-xs'
+                      : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+                  }`}
+                >
+                  Panduan (%)
+                </button>
+              </div>
+            </div>
+
+            {/* Scrollable Formula Body */}
+            <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-4 space-y-3">
+              {formulaTab === 'risk' && (
+                <AssistantMarkdown
+                  content={`### Daftar Simbol
+| Simbol | Arti |
+| :--- | :--- |
+| $S$ | **Severity (Keparahan / Dampak)** jika terjadi ($1\\text{–}10$) |
+| $O$ | **Occurrence (Kemungkinan Terjadi)** seberapa sering muncul ($1\\text{–}10$) |
+| $D$ | **Detection (Kesulitan Deteksi)** sebelum terjadi ($1\\text{–}10$) |
+| $\\text{RPN}$ | **Risk Priority Number** — angka gabungan risiko ($1\\text{–}1.000$) |
+| **AP** | **Action Priority** — prioritas tindakan standar AIAG–VDA (**H / M / L**) |
+
+---
+
+### 1. Rumus Utama: RPN + AP
+$$\\text{RPN} = S \\times O \\times D$$
+Makin **kecil** nilainya, makin aman dan terkendali.
+
+| Kategori RPN | Rentang Nilai | Arti |
+| :--- | :--- | :--- |
+| **Rendah** | $< 100$ | Terkendali — cukup dipantau rutin |
+| **Sedang** | $100 - 199$ | Perlu perhatian & perbaikan pencegahan |
+| **Tinggi** | $\\ge 200$ | Risiko besar — prioritaskan tindakan |
+
+---
+
+### 2. Skala Keparahan / Dampak ($S$, $1\\text{–}10$)
+| $S$ | Tingkat | Keterangan / Dampak |
+| :--- | :--- | :--- |
+| $1$ | Tidak terasa | Hampir tidak ada akibat jika terlewat sekali |
+| $2$ | Sangat ringan | Sedikit mengganggu ritme, mudah ditutup hari ini |
+| $3$ | Ringan | Fokus turun sebentar, target harian tetap aman |
+| $4$ | Agak rendah | Mengurangi progres kecil pada target minggu ini |
+| $5$ | Sedang | Mulai menghambat konsistensi atau perlu kerja ekstra |
+| $6$ | Cukup berat | Progres mundur jelas, risiko mengulang keesokan hari |
+| $7$ | Berat | Mengganggu target penting atau merusak *streak* utama |
+| $8$ | Sangat berat | Berdampak besar pada tujuan utama minggu ini |
+| $9$ | Kritis | Konsekuensi serius pada komitmen / keselamatan |
+| $10$ | Maksimal | Dampak paling fatal pada keselamatan atau tujuan utama |
+
+### 3. Skala Kemungkinan Terjadi ($O$, $1\\text{–}10$)
+| $O$ | Tingkat | Keterangan |
+| :--- | :--- | :--- |
+| $1$ | Hampir tidak pernah | Sangat langka terjadi |
+| $2$ | Sangat jarang | Sesekali muncul dalam waktu lama |
+| $3$ | Jarang | Kadang terjadi tapi tidak berpola |
+| $4$ | Agak rendah | Terjadi beberapa kali saat kondisi lelah/ramai |
+| $5$ | Sedang rendah | Cukup mungkin terjadi tanpa antisipasi |
+| $6$ | Sedang | Lumayan sering muncul dalam rutinitas |
+| $7$ | Cukup tinggi | Sering muncul bila fokus terpecah |
+| $8$ | Tinggi | Hampir rutin muncul pada situasi tertentu |
+| $9$ | Sangat tinggi | Sangat sering terjadi dan sulit dihindari |
+| $10$ | Hampir pasti | Hampir selalu terjadi setiap menghadapi situasi ini |
+
+### 4. Skala Kesulitan Deteksi ($D$, $1\\text{–}10$)
+| $D$ | Tingkat | Keterangan / Cara Menyadari Pemicu |
+| :--- | :--- | :--- |
+| $1$ | Hampir pasti disadari | Ada pengingat otomatis, alarm, dan tanda sangat jelas |
+| $2$ | Sangat mudah disadari | Tanda pengingat selalu terlihat jelas di depan mata |
+| $3$ | Mudah disadari | Rutinitas jelas, mudah tahu kapan mulai lengah |
+| $4$ | Cukup mudah disadari | Biasanya sadar lebih awal jika tidak sedang tergesa |
+| $5$ | Sedang | Kadang sadar, kadang terlewat saat jadwal padat |
+| $6$ | Agak sulit disadari | Sering baru sadar saat situasi sudah berlangsung |
+| $7$ | Sulit disadari | Pemicu halus/tersembunyi dan tanda kurang membantu |
+| $8$ | Sangat sulit disadari | Hampir selalu terlewat sebelum sadar sudah terdampak |
+| $9$ | Hampir tak terlihat | Terjadi spontan tanpa tanda peringatan yang jelas |
+| $10$ | Tidak terdeteksi | Sama sekali tidak sadar sampai kejadian sudah terjadi |
+
+### 5. Prioritas Tindakan — AP (Standar AIAG–VDA)
+| Level AP | Arti & Saran |
+| :--- | :--- |
+| **Tinggi (H)** | Wajib segera ditangani (prioritas utama) |
+| **Sedang (M)** | Perlu perhatian & perbaikan pencegahan |
+| **Rendah (L)** | Terkendali — cukup dipantau rutin |
+
+*Mengapa perlu **AP** selain **RPN**? Karena dampak sangat berat (mis. $S=10,\\; O=2,\\; D=8 \\to \\text{RPN}=160$) tetap berprioritas **Tinggi (H)** agar risiko berbahaya tidak terabaikan.*
+
+---
+
+### 6. Kerentanan Sementara & Skor Final Gabungan
+Saat ada situasi khusus (mis. keluar rumah) dengan kenaikan $b\\%$:
+$$O_{\\text{kejadian}} = \\min\\!\\left(10,\\; O \\times \\left(1 + \\frac{b}{100}\\right)\\right)$$
+Jika kejadian disimpan hari ini, nilai $O$ final dihitung dengan **rata-rata tertimbang durasi** terhadap jendela waktu $T$ ($60$, $720$, atau $1.440$ menit):
+$$O_{\\text{final}} = \\frac{t_{\\text{normal}} \\cdot O + \\sum (t_i \\cdot O_i)}{t_{\\text{normal}} + \\sum t_i}$$
+- $t_{\\text{normal}} = \\max(0,\\; T - \\sum t_i)$ adalah sisa waktu kondisi normal.
+- Kemudian dihitung ulang: $\\text{RPN}_{\\text{final}} = S \\times O_{\\text{final}} \\times D$ dan **AP**.
+
+### 7. Simulasi "Turunkan Risiko"
+$$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\left(1 - \\frac{r_O}{100}\\right)\\right)\\right), \\quad D_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(D \\times \\left(1 - \\frac{r_D}{100}\\right)\\right)\\right)$$
+- **Rumus \`%\` untuk O dan D sama persis**, dan batas minimal skornya **1**.
+- **S (Keparahan)** tetap sama karena dampak bahaya dasarnya tidak berubah hanya dengan pencegahan.
+- Lihat tabel konversi kelipatan **10%** di tab **Panduan (%)**.
+
+---
+
+### 8. Contoh Hitungan Data Anda Saat Ini
+- Nilai dipilih: $S = ${fmeaEffective.s}$, $O = ${fmeaEffective.o}${
+                    activeBoostPct > 0 ? ` (normal ${fmeaO}, naik sementara +${activeBoostPct}%)` : ''
+                  }$, $D = ${fmeaEffective.d}$.
+- Hasil RPN : $${fmeaEffective.s} \\times ${fmeaEffective.o} \\times ${fmeaEffective.d} = \\mathbf{${fmeaEffective.rpn}}$ (**${fmeaEffective.rpnCategory}**) · AP = **${fmeaEffective.apLabel}**.${
+                    todayTempEvents.length > 0
+                      ? `\n- **Dengan ${todayTempEvents.length} kejadian sementara hari ini** (${windowLabel}): $O_{\\text{final}} = ${formatDecimalID(combinedFmea.oFinalRaw, 2)} \\to ${combinedFmea.oFinalRounded}$, $\\text{RPN}_{\\text{final}} = \\mathbf{${combinedFmea.fmeaFinal.rpn}}$ (**${combinedFmea.fmeaFinal.rpnCategory}**), AP = **${combinedFmea.fmeaFinal.apLabel}**.`
+                      : ''
+                  }`}
+                />
+              )}
+
+              {formulaTab === 'habit' && (
+                <AssistantMarkdown
+                  content={`### Daftar Simbol
+| Simbol | Arti |
+| :--- | :--- |
+| $M$ | **Motivation (Motivasi / Dorongan)** untuk melakukan perilaku ($1\\text{–}10$) |
+| $A$ | **Ability (Kemampuan / Kemudahan)** seberapa mudah dilakukan ($1\\text{–}10$) |
+| $P$ | **Prompt (Pemicu)** seberapa jelas & sering pengingat/pemicu muncul ($1\\text{–}10$) |
+| $B$ | **Behavior Score (Skor Perilaku Fogg)** hasil gabungan ($0\\text{–}100$) |
+| $t$ | **Hari Berjalan** jumlah hari pengulangan kebiasaan ($0\\text{–}90+$) |
+| $\\tau$ | **Konstanta Laju Kebiasaan** (rata-rata penelitian Lally: $\\tau = 22$ hari) |
+| $A(t)$ | **Automaticity (Tingkat Otomatisasi)** seberapa berjalan otomatis ($0\\text{–}100\\%$) |
+
+---
+
+### 1. Rumus Utama: Model Perilaku Fogg
+$$B = \\operatorname{round}\\!\\left(\\frac{M \\times A \\times P}{10}\\right)$$
+Bila salah satu faktor **sangat rendah**, perilaku sulit terjadi — baik untuk **mencegah risiko** maupun **membangun kebiasaan positif**.
+
+| Kategori $B$ | Rentang Nilai | Mode Cegah Risiko | Mode Bangun Kebiasaan |
+| :--- | :--- | :--- | :--- |
+| **Lemah** | $< 25$ | Risiko sulit muncul (terkendali) | Kebiasaan masih sulit jalan |
+| **Sedang** | $25 - 54$ | Muncul saat kondisi mendukung | Mulai konsisten jika pemicu jelas |
+| **Kuat** | $\\ge 55$ | Waspada — pola risiko mudah berjalan | Kuat — kebiasaan mudah bertahan |
+
+---
+
+### 2. Skala Motivasi, Kemudahan, dan Pemicu ($1\\text{–}10$)
+| Faktor | Nilai Rendah ($1\\text{–}3$) | Nilai Sedang ($4\\text{–}6$) | Nilai Tinggi ($7\\text{–}10$) |
+| :--- | :--- | :--- | :--- |
+| **Motivasi ($M$)** | Dorongan lemah / tidak tertarik | Cukup ada dorongan sesekali | Dorongan atau keinginan sangat kuat |
+| **Kemudahan ($A$)** | Berat, rumit, banyak hambatan | Bisa dilakukan dengan sedikit usaha | Sangat mudah, praktis, nyaris tanpa beban |
+| **Pemicu ($P$)** | Jarang ada tanda / pengingat | Muncul pada situasi tertentu | Sangat jelas, rutin, langsung memicu aksi |
+
+---
+
+### 3. Kurva Otomatisasi Kebiasaan Lally
+$$A(t) = \\left(1 - e^{-t / \\tau}\\right) \\times 100\\%, \\quad \\tau = 22$$
+Mengukur seberapa otomatis sebuah pola berjalan tanpa perlu banyak berpikir sadar (rata-rata mencapai $\\approx 95\\%$ di hari ke-$66$).
+
+| Hari Berjalan ($t$) | Tahap Otomatisasi | Perkiraan $A(t)$ |
+| :--- | :--- | :--- |
+| $0$ | Belum Mulai | $0\\%$ |
+| $1 - 9$ | Adaptasi Awal | $4\\% - 34\\%$ |
+| $10 - 21$ | Mulai Terbentuk | $36\\% - 62\\%$ |
+| $22 - 44$ | Menuju Otomatis | $63\\% - 86\\%$ |
+| $45 - 65$ | Hampir Otomatis | $87\\% - 95\\%$ |
+| $\\ge 66$ | Sudah Otomatis | $\\ge 95\\%$ |
+
+---
+
+### 4. Kaitan dengan $S, O, D$ & Psikologi Perilaku
+| Kombinasi Skor | Konsep Psikologi | Makna Praktis |
+| :--- | :--- | :--- |
+| $S \\ge 7$ dan $O \\ge 5$ (atau **AP H**) | *Amygdala Hijack & Negativity Bias* | Dampak berat memicu respons emosional cepat; beri jeda 10 detik |
+| Mode Cegah + ($B \\ge 50$ atau $O,P \\ge 6$) | *Habit Loop (Cue → Routine → Reward)* | Pemicu jelas membuat kebiasaan risiko berjalan mulus; jauhkan pemicu |
+| $D \\ge 7$ (atau $S \\ge 7, D \\ge 6$) | *Hypervigilance & Confirmation Bias* | Tanda awal sulit terlihat; pakai checklist fakta agar otak tenang |
+| $M \\ge 6$ dan $P \\le 4$ | *Intention–Behavior Gap* | Niat ada tetapi pengingat lemah; pasang pemicu spesifik |
+| $A(t) \\ge 60\\%$ | *Dual-Process (System 1 Autopilot)* | Pola mulai berjalan otomatis tanpa banyak sadar |
+| $M \\le 4$ atau $A \\le 4$ | *Present Bias & Cognitive Friction* | Otak memilih kenyamanan instan; perkecil langkah jadi 2 menit |
+| Mode Bangun + $B \\ge 50$ | *Positive Reinforcement* | Beri apresiasi kecil agar jalur saraf kebiasaan positif makin kuat |
+
+*Catatan: seluruh kaitan psikologi di sini bersifat **edukatif** untuk memahami pola kebiasaan, bukan diagnosis medis.*
+
+---
+
+### 5. Contoh Hitungan Data Kebiasaan Anda Saat Ini
+- Mode aktif: **${behaviorLens === 'prevent' ? 'Cegah Risiko' : 'Bangun Kebiasaan'}**.
+- Nilai dipilih: $M = ${foggResult.m}$, $A = ${foggResult.a}$, $P = ${foggResult.p}$, $t = ${automaticityResult.days}$ hari.
+- **Skor Fogg ($B$)**:
+$$B = \\operatorname{round}\\!\\left(\\frac{${foggResult.m} \\times ${foggResult.a} \\times ${foggResult.p}}{10}\\right) = \\mathbf{${foggResult.score}} \\quad (\\text{${foggResult.level}})$$
+- **Otomatisasi Lally ($A(t)$)**:
+$$A(${automaticityResult.days}) = \\left(1 - e^{-${automaticityResult.days}/22}\\right) \\times 100\\% = \\mathbf{${formatDecimalID(automaticityResult.percent, 1)}\\%} \\quad (\\text{${automaticityResult.stageLabel}})$$
+- Faktor paling rendah saat ini: **${foggResult.bottleneckLabel}**.`}
+                />
+              )}
+
+              {formulaTab === 'guide' && (
+                <div className="space-y-3">
+                  <div>
+                    <h4 className="text-sm font-bold text-[#1F2329] dark:text-[#F3F4F6]">
+                      Panduan Angka Pasti Pengurangan (Patokan Nilai Awal 10)
+                    </h4>
+                    <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5 leading-relaxed">
+                      Gunakan angka bulat kelipatan <strong>10%</strong> agar mudah dihitung. Persentase{' '}
+                      <strong>O (cegah)</strong> dan <strong>D (deteksi)</strong> boleh diisi berbeda
+                      sesuai tindakan yang kamu lakukan.
+                    </p>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#18191A]">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-[#F5F6F8] dark:bg-[#23252A] text-[#4B5563] dark:text-[#D1D5DB]">
+                        <tr>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap">%</th>
+                          <th className="px-3 py-2.5 font-semibold whitespace-nowrap text-center">
+                            Skor
+                          </th>
+                          <th className="px-3 py-2.5 font-semibold">Contoh untuk O (cegah)</th>
+                          <th className="px-3 py-2.5 font-semibold">Contoh untuk D (deteksi)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] tabular-nums">
+                        {BASE_10_REDUCTION_GUIDE.map((row) => (
+                          <tr key={row.pct}>
+                            <td className="px-3 py-2.5 font-bold text-[#1E3A5F] dark:text-sky-300 whitespace-nowrap">
+                              {row.pct}%
+                            </td>
+                            <td className="px-3 py-2.5 font-bold text-center text-[#1F2329] dark:text-[#F3F4F6] whitespace-nowrap">
+                              {row.score}
+                            </td>
+                            <td className="px-3 py-2.5 text-[#4B5563] dark:text-[#D1D5DB]">
+                              {row.noteO}
+                            </td>
+                            <td className="px-3 py-2.5 text-[#4B5563] dark:text-[#D1D5DB]">
+                              {row.noteD}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="shrink-0 flex items-center justify-between gap-3 px-4 sm:px-5 py-3 border-t border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A]">
+              <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">
+                Contoh angka mengikuti data yang sedang dipilih.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowFormulaInfo(false)}
+                className="px-3.5 py-1.5 rounded-xl bg-[#1E3A5F] dark:bg-sky-600 text-white text-xs font-semibold hover:opacity-95 cursor-pointer shrink-0"
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
