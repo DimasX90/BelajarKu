@@ -526,15 +526,18 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   // Sync habitDays from selected habit's current streak whenever the user switches habit
   useEffect(() => {
     if (sourceMode !== 'habit' || !selectedHabit) return;
+    const completedDates = Array.isArray(selectedHabit.completedDates)
+      ? selectedHabit.completedDates
+      : [];
     const stats = calculateHabitStats(
-      selectedHabit.completedDates,
+      completedDates,
       new Date(),
       selectedHabit.frequency,
       selectedHabit.scheduledDays
     );
     const suggested = Math.max(
       0,
-      Math.min(90, stats.currentStreak > 0 ? stats.currentStreak : selectedHabit.completedDates.length)
+      Math.min(90, stats.currentStreak > 0 ? stats.currentStreak : completedDates.length)
     );
     setHabitDays(suggested);
     // eslint-disable-next-line react-hooks/exhaustive-deps

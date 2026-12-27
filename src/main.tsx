@@ -1,6 +1,43 @@
-import {createRoot} from 'react-dom/client';
+import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { AppErrorBoundary } from './components/AppErrorBoundary';
 import './index.css';
+
+const RELOAD_GUARD_KEY = 'belajarku_last_recovery_reload';
+
+function canAutoReload(): boolean {
+  try {
+    const last = Number(sessionStorage.getItem(RELOAD_GUARD_KEY) || '0');
+    const now = Date.now();
+    if (now - last < 15_000) {
+      return false;
+    }
+    sessionStorage.setItem(RELOAD_GUARD_KEY, String(now));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function clearCachesAndReloadOnce(): Promise<void> {
+  if (!canAutoReload()) return;
+  try {
+    if ('caches' in window) {
+      const keys = await window.caches.keys();
+      await Promise.all(keys.map((key) => window.caches.delete(key)));
+    }
+  } catch {
+    // ignore cache cleanup failures
+  }
+  window.location.reload();
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    void clearCachesAndReloadOnce();
+  });
+}
 
 async function registerServiceWorkerSafely() {
   if (
@@ -39,7 +76,7 @@ async function registerServiceWorkerSafely() {
     if (hadController) {
       let reloaded = false;
       navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (reloaded) return;
+        if (reloaded || !canAutoReload()) return;
         reloaded = true;
         window.location.reload();
       });
@@ -56,4 +93,8 @@ async function registerServiceWorkerSafely() {
 
 void registerServiceWorkerSafely();
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>
+);
