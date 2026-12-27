@@ -3858,29 +3858,29 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
                 <button
                   type="button"
                   onClick={() => setFormulaTab('risk')}
-                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     formulaTab === 'risk'
                       ? 'bg-white dark:bg-[#2A2C31] text-[#1E3A5F] dark:text-sky-300 shadow-xs'
                       : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
                   }`}
                 >
-                  Rumus Risiko
+                  Risiko
                 </button>
                 <button
                   type="button"
                   onClick={() => setFormulaTab('habit')}
-                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     formulaTab === 'habit'
                       ? 'bg-white dark:bg-[#2A2C31] text-[#1E3A5F] dark:text-sky-300 shadow-xs'
                       : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
                   }`}
                 >
-                  Rumus Kebiasaan
+                  Kebiasaan
                 </button>
                 <button
                   type="button"
                   onClick={() => setFormulaTab('guide')}
-                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap truncate ${
+                  className={`py-1.5 px-2 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                     formulaTab === 'guide'
                       ? 'bg-white dark:bg-[#2A2C31] text-[#1E3A5F] dark:text-sky-300 shadow-xs'
                       : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
@@ -4018,24 +4018,67 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
 $$B = \\operatorname{round}\\!\\left(\\frac{M \\times A \\times P}{10}\\right)$$
 Bila salah satu faktor **sangat rendah**, perilaku sulit terjadi — baik untuk **mencegah risiko** maupun **membangun kebiasaan positif**.
 
-| Kategori $B$ | Rentang Nilai | Mode Cegah Risiko | Mode Bangun Kebiasaan |
+| Kategori | Nilai $B$ | Cegah Risiko | Bangun Kebiasaan |
 | :--- | :--- | :--- | :--- |
-| **Lemah** | $< 25$ | Risiko sulit muncul (terkendali) | Kebiasaan masih sulit jalan |
-| **Sedang** | $25 - 54$ | Muncul saat kondisi mendukung | Mulai konsisten jika pemicu jelas |
-| **Kuat** | $\\ge 55$ | Waspada — pola risiko mudah berjalan | Kuat — kebiasaan mudah bertahan |
+| **Lemah** | $< 25$ | Risiko terkendali | Masih sulit jalan |
+| **Sedang** | $25\\text{–}54$ | Muncul sesekali | Mulai konsisten |
+| **Kuat** | $\\ge 55$ | Waspada pemicu | Mudah bertahan |
+
+*Cara membaca singkat: di mode **Bangun Kebiasaan**, kejar nilai $M, A, P$ yang **tinggi**. Di mode **Cegah Risiko**, justru **turunkan** $M, A, P$ agar perilaku berisiko sulit terjadi.*
 
 ---
 
-### 2. Skala Motivasi, Kemudahan, dan Pemicu ($1\\text{–}10$)
-| Faktor | Nilai Rendah ($1\\text{–}3$) | Nilai Sedang ($4\\text{–}6$) | Nilai Tinggi ($7\\text{–}10$) |
-| :--- | :--- | :--- | :--- |
-| **Motivasi ($M$)** | Dorongan lemah / tidak tertarik | Cukup ada dorongan sesekali | Dorongan atau keinginan sangat kuat |
-| **Kemudahan ($A$)** | Berat, rumit, banyak hambatan | Bisa dilakukan dengan sedikit usaha | Sangat mudah, praktis, nyaris tanpa beban |
-| **Pemicu ($P$)** | Jarang ada tanda / pengingat | Muncul pada situasi tertentu | Sangat jelas, rutin, langsung memicu aksi |
+### 2. Skala Motivasi ($M$: 1–10)
+Seberapa kuat dorongan, keinginan, atau godaan untuk melakukan perilaku tersebut.
+
+| $M$ | Tingkat | Keterangan / Contoh |
+| :--- | :--- | :--- |
+| $1$ | Tidak ada | Sama sekali tidak tertarik / tidak tergoda |
+| $2$ | Sangat rendah | Hampir tidak ada dorongan, mudah diabaikan |
+| $3$ | Rendah | Hanya terpikir sekilas, tidak mendesak |
+| $4$ | Agak rendah | Baru tertarik bila benar-benar tidak ada kerjaan |
+| $5$ | Sedang | Dorongan naik turun tergantung suasana hati |
+| $6$ | Cukup kuat | Lumayan ingin melakukannya hari ini |
+| $7$ | Kuat | Dorongan jelas dan sering muncul di pikiran |
+| $8$ | Sangat kuat | Sulit menahan diri tanpa strategi/jeda |
+| $9$ | Hampir tak tertahan | Dorongan sangat besar hampir sepanjang waktu |
+| $10$ | Maksimal | Keinginan/godaan penuh, langsung ingin dilakukan |
+
+### 3. Skala Kemudahan ($A$: 1–10)
+Seberapa mudah dilakukan sekarang (memperhitungkan waktu, tenaga, biaya, dan akses).
+
+| $A$ | Tingkat | Keterangan / Contoh |
+| :--- | :--- | :--- |
+| $1$ | Sangat sulit | Butuh usaha besar, banyak syarat & hambatan |
+| $2$ | Sulit | Rumit, menyita waktu/tenaga cukup banyak |
+| $3$ | Agak sulit | Perlu persiapan khusus sebelum mulai |
+| $4$ | Cukup berat | Terasa agak repot bila sedang lelah |
+| $5$ | Sedang | Bisa dilakukan dengan sedikit usaha ekstra |
+| $6$ | Cukup mudah | Alat/akses tersedia, hanya perlu 1–2 langkah |
+| $7$ | Mudah | Cepat dimulai, hambatan sangat minim |
+| $8$ | Sangat mudah | Tinggal jangkau atau buka aplikasi sekali ketuk |
+| $9$ | Praktis otomatis | Hampir tanpa tenaga, langsung berjalan |
+| $10$ | Tanpa hambatan | Sangat gampang dilakukan kapan saja & di mana saja |
+
+### 4. Skala Pemicu ($P$: 1–10)
+Seberapa jelas dan sering tanda, situasi, atau pengingat muncul untuk memulai aksi.
+
+| $P$ | Tingkat | Keterangan / Contoh |
+| :--- | :--- | :--- |
+| $1$ | Tidak ada | Tidak ada tanda, situasi, atau pengingat sama sekali |
+| $2$ | Sangat jarang | Tanda hampir tidak pernah muncul |
+| $3$ | Jarang | Sesekali muncul tapi mudah terlewat |
+| $4$ | Lemah | Ada niat/pengingat, tetapi waktunya tidak pasti |
+| $5$ | Sedang | Muncul pada waktu tertentu, kadang diabaikan |
+| $6$ | Cukup jelas | Pemicu lumayan terasa di situasi tertentu |
+| $7$ | Jelas | Ada jadwal, lokasi, atau tanda visual yang jelas |
+| $8$ | Sangat jelas | Pengingat rutin berulang & langsung terlihat |
+| $9$ | Hampir pasti memicu | Setiap situasi terjadi, langsung teringat untuk bertindak |
+| $10$ | Otomatis memicu | Tanda begitu kuat sehingga aksi langsung berjalan spontan |
 
 ---
 
-### 3. Kurva Otomatisasi Kebiasaan Lally
+### 5. Kurva Otomatisasi Kebiasaan Lally
 $$A(t) = \\left(1 - e^{-t / \\tau}\\right) \\times 100\\%, \\quad \\tau = 22$$
 Mengukur seberapa otomatis sebuah pola berjalan tanpa perlu banyak berpikir sadar (rata-rata mencapai $\\approx 95\\%$ di hari ke-$66$).
 
@@ -4050,7 +4093,7 @@ Mengukur seberapa otomatis sebuah pola berjalan tanpa perlu banyak berpikir sada
 
 ---
 
-### 4. Kaitan dengan $S, O, D$ & Psikologi Perilaku
+### 6. Kaitan dengan $S, O, D$ & Psikologi Perilaku
 | Kombinasi Skor | Konsep Psikologi | Makna Praktis |
 | :--- | :--- | :--- |
 | $S \\ge 7$ dan $O \\ge 5$ (atau **AP H**) | *Amygdala Hijack & Negativity Bias* | Dampak berat memicu respons emosional cepat; beri jeda 10 detik |
@@ -4065,7 +4108,7 @@ Mengukur seberapa otomatis sebuah pola berjalan tanpa perlu banyak berpikir sada
 
 ---
 
-### 5. Contoh Hitungan Data Kebiasaan Anda Saat Ini
+### 7. Contoh Hitungan Data Kebiasaan Anda Saat Ini
 - Mode aktif: **${behaviorLens === 'prevent' ? 'Cegah Risiko' : 'Bangun Kebiasaan'}**.
 - Nilai dipilih: $M = ${foggResult.m}$, $A = ${foggResult.a}$, $P = ${foggResult.p}$, $t = ${automaticityResult.days}$ hari.
 - **Skor Fogg ($B$)**:
