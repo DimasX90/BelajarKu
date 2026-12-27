@@ -110,6 +110,11 @@ interface HabitsViewProps {
         | 'fmeaD'
         | 'simOReductionPct'
         | 'simDReductionPct'
+        | 'behaviorLens'
+        | 'foggM'
+        | 'foggA'
+        | 'foggP'
+        | 'habitDays'
       >
     >
   ) => void;

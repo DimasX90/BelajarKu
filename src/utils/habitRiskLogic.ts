@@ -569,6 +569,11 @@ export type HabitRiskLogPatch = Partial<
     | 'fmeaD'
     | 'simOReductionPct'
     | 'simDReductionPct'
+    | 'behaviorLens'
+    | 'foggM'
+    | 'foggA'
+    | 'foggP'
+    | 'habitDays'
   >
 >;
 
@@ -609,6 +614,46 @@ export function recalculateRiskLogEntry(
       ? clampPct(patch.simDReductionPct)
       : entry.simDReductionPct;
 
+  const hasBehaviorPatch =
+    patch.behaviorLens !== undefined ||
+    patch.foggM !== undefined ||
+    patch.foggA !== undefined ||
+    patch.foggP !== undefined ||
+    patch.habitDays !== undefined;
+  const hasExistingBehavior =
+    entry.foggM !== undefined ||
+    entry.foggA !== undefined ||
+    entry.foggP !== undefined ||
+    entry.habitDays !== undefined;
+
+  let behaviorFields: Partial<HabitRiskLogEntry> = {};
+  if (hasBehaviorPatch || hasExistingBehavior) {
+    const nextLens: HabitBehaviorLens =
+      patch.behaviorLens ?? entry.behaviorLens ?? 'prevent';
+    const nextFoggM = Math.max(1, Math.min(10, Math.round(patch.foggM ?? entry.foggM ?? 6)));
+    const nextFoggA = Math.max(1, Math.min(10, Math.round(patch.foggA ?? entry.foggA ?? 6)));
+    const nextFoggP = Math.max(1, Math.min(10, Math.round(patch.foggP ?? entry.foggP ?? 6)));
+    const foggCalc = calculateFoggBehaviorScore({
+      motivation: nextFoggM,
+      ability: nextFoggA,
+      prompt: nextFoggP,
+    });
+    const nextHabitDays = Math.max(
+      0,
+      Math.min(365, Math.round(patch.habitDays ?? entry.habitDays ?? 0))
+    );
+    const autoCalc = calculateHabitAutomaticity(nextHabitDays);
+    behaviorFields = {
+      behaviorLens: nextLens,
+      foggM: foggCalc.m,
+      foggA: foggCalc.a,
+      foggP: foggCalc.p,
+      foggScore: foggCalc.score,
+      habitDays: autoCalc.days,
+      automaticityPct: autoCalc.percent,
+    };
+  }
+
   return {
     ...entry,
     label: patch.label !== undefined ? patch.label.trim() : entry.label,
@@ -634,6 +679,7 @@ export function recalculateRiskLogEntry(
     actionPriority: fmea.ap,
     simOReductionPct: nextSimO,
     simDReductionPct: nextSimD,
+    ...behaviorFields,
   };
 }
 

@@ -614,6 +614,44 @@ test('Fogg behavior score, Lally automaticity curve, and psychology insights beh
     lens: 'build',
   });
   assert.ok(buildStrongInsights.some((i) => i.id === 'positive-reinforcement-build'));
+
+  // recalculateRiskLogEntry persists & recomputes behavioral formula metrics on snapshot edits
+  const editedLog = recalculateRiskLogEntry(
+    {
+      id: 'habit-log-1',
+      habitId: 'h1',
+      habitName: 'Fokus Harian',
+      date: '2026-12-27T01:00:00.000Z',
+      periodDays: 7,
+      k: 0,
+      n: 0,
+      useLaplace: false,
+      m: 1,
+      impactD: 4,
+      pBase: 0.7,
+      pLaplace: 0.7,
+      pUsed: 0.7,
+      pRepeat: 0.7,
+      riskScore: 1.68,
+      category: 'Sedang',
+      fmeaS: 4,
+      fmeaO: 7,
+      fmeaD: 6,
+      rpn: 168,
+      actionPriority: 'M',
+    },
+    {
+      behaviorLens: 'prevent',
+      foggM: 6,
+      foggA: 6,
+      foggP: 6,
+      habitDays: 52,
+    }
+  );
+  assert.equal(editedLog.behaviorLens, 'prevent');
+  assert.equal(editedLog.foggScore, 22);
+  assert.equal(editedLog.habitDays, 52);
+  assert.ok(editedLog.automaticityPct !== undefined && editedLog.automaticityPct >= 90 && editedLog.automaticityPct <= 91);
 });
 
 

@@ -191,6 +191,13 @@ export interface HabitRiskLogEntry {
   actionPriority?: ActionPriorityLevel;
   simOReductionPct?: number; // 0–90 saved simulation reduction for O
   simDReductionPct?: number; // 0–90 saved simulation reduction for D
+  behaviorLens?: 'prevent' | 'build';
+  foggM?: number; // 1–10 Motivasi / Dorongan
+  foggA?: number; // 1–10 Kemudahan Dilakukan
+  foggP?: number; // 1–10 Kekuatan Pemicu
+  foggScore?: number; // 0–100 (M×A×P)/10
+  habitDays?: number; // 0–90+ Hari berjalan (t)
+  automaticityPct?: number; // 0–100 Lally A(t)%
 }
 
 export type ActionPriorityLevel = 'H' | 'M' | 'L';

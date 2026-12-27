@@ -1142,6 +1142,11 @@ export default function App() {
         | 'fmeaD'
         | 'simOReductionPct'
         | 'simDReductionPct'
+        | 'behaviorLens'
+        | 'foggM'
+        | 'foggA'
+        | 'foggP'
+        | 'habitDays'
       >
     >
   ) => {
