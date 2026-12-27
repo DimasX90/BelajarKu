@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookmarkPlus,
+  Brain,
   CheckCircle2,
   Clock,
   Download,
@@ -35,13 +36,17 @@ import {
   applyTempBoostToOccurrence,
   calculateFMEAMetrics,
   calculateFMEAMitigation,
+  calculateFoggBehaviorScore,
+  calculateHabitAutomaticity,
   computeCombinedFMEAWithTempEvents,
+  derivePsychologyInsights,
   formatBoostDurationID,
   getDetectionLabelID,
   getOccurrenceLabelID,
   getSeverityLabelID,
   getTemporaryRiskBoostStatus,
   getTopReasons,
+  type HabitBehaviorLens,
 } from '../utils/habitRiskLogic';
 import { calculateGoalProgress } from '../utils/goalsLogic';
 import {
@@ -267,6 +272,13 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   // Mitigation simulation sliders
   const [oReductionPct, setOReductionPct] = useState(30);
   const [dReductionPct, setDReductionPct] = useState(25);
+
+  // Habit behavior formulas (Fogg B = M × A × P & Lally automaticity A(t))
+  const [behaviorLens, setBehaviorLens] = useState<HabitBehaviorLens>('prevent');
+  const [foggM, setFoggM] = useState(6);
+  const [foggA, setFoggA] = useState(6);
+  const [foggP, setFoggP] = useState(6);
+  const [habitDays, setHabitDays] = useState(14);
 
   // Temporary vulnerability boost form state
   const [boostPresetLabel, setBoostPresetLabel] = useState<
@@ -509,6 +521,70 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
         dReductionPct,
       }),
     [fmeaEffective.s, fmeaEffective.o, fmeaEffective.d, oReductionPct, dReductionPct]
+  );
+
+  // Sync habitDays from selected habit's current streak whenever the user switches habit
+  useEffect(() => {
+    if (sourceMode !== 'habit' || !selectedHabit) return;
+    const stats = calculateHabitStats(
+      selectedHabit.completedDates,
+      new Date(),
+      selectedHabit.frequency,
+      selectedHabit.scheduledDays
+    );
+    const suggested = Math.max(
+      0,
+      Math.min(90, stats.currentStreak > 0 ? stats.currentStreak : selectedHabit.completedDates.length)
+    );
+    setHabitDays(suggested);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sourceMode, selectedHabitId]);
+
+  const foggResult = useMemo(
+    () =>
+      calculateFoggBehaviorScore({
+        motivation: foggM,
+        ability: foggA,
+        prompt: foggP,
+      }),
+    [foggM, foggA, foggP]
+  );
+
+  const automaticityResult = useMemo(
+    () => calculateHabitAutomaticity(habitDays),
+    [habitDays]
+  );
+
+  const psychInsights = useMemo(
+    () =>
+      derivePsychologyInsights({
+        s: fmeaEffective.s,
+        o: fmeaEffective.o,
+        d: fmeaEffective.d,
+        rpn: fmeaEffective.rpn,
+        ap: fmeaEffective.ap,
+        m: foggM,
+        a: foggA,
+        p: foggP,
+        foggScore: foggResult.score,
+        automaticityPct: automaticityResult.percent,
+        days: habitDays,
+        lens: behaviorLens,
+      }),
+    [
+      fmeaEffective.s,
+      fmeaEffective.o,
+      fmeaEffective.d,
+      fmeaEffective.rpn,
+      fmeaEffective.ap,
+      foggM,
+      foggA,
+      foggP,
+      foggResult.score,
+      automaticityResult.percent,
+      habitDays,
+      behaviorLens,
+    ]
   );
 
   const activeSourceId = sourceMode === 'goal' ? selectedGoal?.id : selectedHabit?.id;
@@ -1557,6 +1633,46 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
                 </table>
               </div>
             </div>
+
+            {/* Section 9: Habit Behavior Formulas & Psychology Link */}
+            <div className="mt-4 pt-3.5 border-t border-[#E5E7EB] dark:border-[#2E3035] space-y-2">
+              <h4 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                9. Rumus Kebiasaan &amp; Kaitan Psikologi Perilaku
+              </h4>
+              <div className="space-y-1.5 text-[11px] leading-relaxed text-[#4B5563] dark:text-[#D1D5DB]">
+                <p>
+                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
+                    Model Perilaku Fogg (B = M × A × P):
+                  </strong>{' '}
+                  skor perilaku dinormalisasi ke 0–100 dengan{' '}
+                  <span className="font-mono font-semibold text-[#1E3A5F] dark:text-sky-300">
+                    (M × A × P) ÷ 10
+                  </span>
+                  . <strong>M</strong> = Motivasi, <strong>A</strong> = Kemampuan/Kemudahan,{' '}
+                  <strong>P</strong> = Pemicu. Bila salah satu nol/sangat rendah, kebiasaan sulit
+                  terjadi — baik untuk menahan risiko maupun membangun kebiasaan positif.
+                </p>
+                <p>
+                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
+                    Kurva Otomatisasi Lally:
+                  </strong>{' '}
+                  <span className="font-mono font-semibold text-[#1E3A5F] dark:text-sky-300">
+                    A(t) = 1 − e^(−t / 22)
+                  </span>
+                  . Menunjukkan seberapa otomatis suatu pola berjalan setelah <strong>t</strong> hari
+                  pengulangan (rata-rata mencapai ~95% di hari ke-66).
+                </p>
+                <p>
+                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
+                    Hubungan ke S, O, D:
+                  </strong>{' '}
+                  Pemicu kuat (<strong>P</strong>) menaikkan <strong>O</strong> (sering terjadi);{' '}
+                  kebiasaan otomatis tinggi membuat tanda awal mudah terlewat (<strong>D</strong>{' '}
+                  tinggi); dampak berat (<strong>S</strong> tinggi) memicu respons waspada cepat di
+                  otak emosional. Konten ini bersifat edukatif, bukan diagnosis klinis.
+                </p>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1955,6 +2071,286 @@ $$O_{\\text{baru}} = \\max\\!\\left(1,\\; \\text{round}\\!\\left(O \\times \\lef
               <span className="text-xs font-bold">{fmeaEffective.apLabel}</span>
             </div>
             <p className="text-xs leading-relaxed opacity-95">{fmeaEffective.apReason}</p>
+          </div>
+        </div>
+      </section>
+
+      {/* 2b. Rumus Kebiasaan & Kaitan Psikologi Perilaku */}
+      <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="flex items-start gap-2">
+            <Brain className="w-4 h-4 text-[#1E3A5F] dark:text-sky-300 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                Rumus Kebiasaan &amp; Psikologi Perilaku
+              </h2>
+              <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+                Gabungkan <strong>Fogg (B = M × A × P)</strong> &amp;{' '}
+                <strong>Otomatisasi Lally</strong> dengan skor <strong>S, O, D</strong> saat ini
+                untuk membaca pola psikologisnya.
+              </p>
+            </div>
+          </div>
+
+          <div className="inline-flex rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#F5F6F8] dark:bg-[#18191A] p-0.5 text-[11px] font-semibold">
+            <button
+              type="button"
+              onClick={() => setBehaviorLens('prevent')}
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                behaviorLens === 'prevent'
+                  ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+              }`}
+            >
+              Cegah Risiko
+            </button>
+            <button
+              type="button"
+              onClick={() => setBehaviorLens('build')}
+              className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                behaviorLens === 'build'
+                  ? 'bg-white dark:bg-[#2A2C31] text-[#1F2329] dark:text-[#F3F4F6] shadow-xs'
+                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#1F2329] dark:hover:text-[#F3F4F6]'
+              }`}
+            >
+              Bangun Kebiasaan
+            </button>
+          </div>
+        </div>
+
+        {/* Interactive sliders: M, A, P + days (t) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <label htmlFor="fogg-m" className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                Motivasi / Dorongan (M)
+              </label>
+              <span className="font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                {foggM} / 10
+              </span>
+            </div>
+            <input
+              id="fogg-m"
+              type="range"
+              min={1}
+              max={10}
+              value={foggM}
+              onChange={(e) => setFoggM(Number(e.target.value))}
+              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">
+              <span>Lemah</span>
+              <span>Sedang</span>
+              <span>Sangat kuat</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <label htmlFor="fogg-a" className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                Kemudahan Dilakukan (A)
+              </label>
+              <span className="font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                {foggA} / 10
+              </span>
+            </div>
+            <input
+              id="fogg-a"
+              type="range"
+              min={1}
+              max={10}
+              value={foggA}
+              onChange={(e) => setFoggA(Number(e.target.value))}
+              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">
+              <span>Sulit / berat</span>
+              <span>Biasa</span>
+              <span>Sangat mudah</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <label htmlFor="fogg-p" className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                Kekuatan Pemicu (P)
+              </label>
+              <span className="font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                {foggP} / 10
+              </span>
+            </div>
+            <input
+              id="fogg-p"
+              type="range"
+              min={1}
+              max={10}
+              value={foggP}
+              onChange={(e) => setFoggP(Number(e.target.value))}
+              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">
+              <span>Jarang muncul</span>
+              <span>Sesekali</span>
+              <span>Sangat jelas</span>
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <label htmlFor="lally-days" className="font-medium text-[#1F2329] dark:text-[#F3F4F6]">
+                Hari Berjalan (t)
+              </label>
+              <span className="font-bold text-[#1E3A5F] dark:text-sky-300 tabular-nums">
+                {habitDays} hari
+              </span>
+            </div>
+            <input
+              id="lally-days"
+              type="range"
+              min={0}
+              max={90}
+              value={habitDays}
+              onChange={(e) => setHabitDays(Number(e.target.value))}
+              className="w-full accent-[#1E3A5F] dark:accent-sky-400 cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">
+              <span>0 (Baru)</span>
+              <span>22 hari</span>
+              <span>66+ (Otomatis)</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Computed formula readouts */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                Skor Perilaku Fogg (B = M×A×P)
+              </p>
+              <span
+                className={`text-[11px] font-bold ${
+                  foggResult.level === 'Kuat'
+                    ? behaviorLens === 'prevent'
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-emerald-700 dark:text-emerald-300'
+                    : foggResult.level === 'Sedang'
+                      ? 'text-sky-700 dark:text-sky-300'
+                      : 'text-[#4B5563] dark:text-[#D1D5DB]'
+                }`}
+              >
+                {foggResult.level}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1.5 tabular-nums">
+              <p className="text-2xl font-bold text-[#1F2329] dark:text-[#F3F4F6]">
+                {foggResult.score}
+              </p>
+              <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">/ 100</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[#E5E7EB] dark:bg-[#2E3035] overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-300 ${
+                  foggResult.level === 'Kuat'
+                    ? behaviorLens === 'prevent'
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                    : foggResult.level === 'Sedang'
+                      ? 'bg-sky-500'
+                      : 'bg-[#6B7280]'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(2, foggResult.score))}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+              ({foggResult.m}×{foggResult.a}×{foggResult.p})÷10 · {foggResult.bottleneckLabel}
+            </p>
+          </div>
+
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF]">
+                Otomatisasi Lally (A(t))
+              </p>
+              <span className="text-[11px] font-bold text-[#1E3A5F] dark:text-sky-300">
+                {automaticityResult.stageLabel}
+              </span>
+            </div>
+            <div className="flex items-baseline gap-1.5 tabular-nums">
+              <p className="text-2xl font-bold text-[#1F2329] dark:text-[#F3F4F6]">
+                {automaticityResult.percent.toFixed(1).replace('.', ',')}%
+              </p>
+              <span className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">di hari ke-{habitDays}</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-[#E5E7EB] dark:bg-[#2E3035] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[#1E3A5F] dark:bg-sky-400 transition-all duration-300"
+                style={{ width: `${Math.min(100, Math.max(2, automaticityResult.percent))}%` }}
+              />
+            </div>
+            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+              {automaticityResult.daysTo95 > 0
+                ? `Kurang ~${automaticityResult.daysTo95} hari menuju ~95% otomatis (hari ke-66)`
+                : 'Pola sudah masuk tahap otomatis penuh (~95%+)'}
+            </p>
+          </div>
+        </div>
+
+        {/* Dynamic Psychology Insights */}
+        <div className="space-y-2.5 pt-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+              Kaitan Psikologi Perilaku yang Relevan
+            </h3>
+            <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">
+              Edukasi perilaku · bukan diagnosis medis
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5">
+            {psychInsights.map((item) => {
+              const toneCls =
+                item.tone === 'rose'
+                  ? 'border-rose-200 dark:border-rose-800/60 bg-rose-50/70 dark:bg-rose-950/20'
+                  : item.tone === 'amber'
+                    ? 'border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/20'
+                    : item.tone === 'indigo'
+                      ? 'border-indigo-200 dark:border-indigo-800/60 bg-indigo-50/70 dark:bg-indigo-950/20'
+                      : item.tone === 'emerald'
+                        ? 'border-emerald-200 dark:border-emerald-800/60 bg-emerald-50/70 dark:bg-emerald-950/20'
+                        : 'border-sky-200 dark:border-sky-800/60 bg-sky-50/70 dark:bg-sky-950/20';
+
+              const tagCls =
+                item.tone === 'rose'
+                  ? 'text-rose-700 dark:text-rose-300'
+                  : item.tone === 'amber'
+                    ? 'text-amber-800 dark:text-amber-300'
+                    : item.tone === 'indigo'
+                      ? 'text-indigo-700 dark:text-indigo-300'
+                      : item.tone === 'emerald'
+                        ? 'text-emerald-700 dark:text-emerald-300'
+                        : 'text-sky-700 dark:text-sky-300';
+
+              return (
+                <div key={item.id} className={`rounded-xl border p-3.5 space-y-1.5 ${toneCls}`}>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <p className="text-xs font-bold text-[#1F2329] dark:text-[#F3F4F6]">
+                      {item.title}
+                    </p>
+                    <span className={`text-[10px] font-semibold tabular-nums ${tagCls}`}>
+                      {item.tag}
+                    </span>
+                  </div>
+                  <p className={`text-[10px] font-medium ${tagCls}`}>{item.principle}</p>
+                  <p className="text-xs leading-relaxed text-[#374151] dark:text-[#D1D5DB]">
+                    {item.why}
+                  </p>
+                  <p className="text-[11px] leading-relaxed text-[#1F2329] dark:text-[#F3F4F6] pt-0.5">
+                    <strong>Langkah praktis:</strong> {item.action}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>

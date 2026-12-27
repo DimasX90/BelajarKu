@@ -6,6 +6,8 @@ import {
   calculateActionPriority,
   calculateFMEAMetrics,
   calculateFMEAMitigation,
+  calculateFoggBehaviorScore,
+  calculateHabitAutomaticity,
   calculateMitigationSimulation,
   calculateRiskMetrics,
   computeCombinedFMEAWithTempEvents,
@@ -15,6 +17,7 @@ import {
   computeGoalRiskSummary,
   computeHabitPeriodCounts,
   computeHabitRiskSummary,
+  derivePsychologyInsights,
   formatBoostDurationID,
   formatRemainingCountdownID,
   getHabitRiskLogsKey,
@@ -525,6 +528,94 @@ test('pure FMEA temporary vulnerability weighting and mitigation work without n/
   assert.equal(savedSimLog.simOReductionPct, 60);
   assert.equal(savedSimLog.simDReductionPct, 90);
 });
+
+test('Fogg behavior score, Lally automaticity curve, and psychology insights behave accurately', () => {
+  const weak = calculateFoggBehaviorScore({ motivation: 2, ability: 3, prompt: 2 });
+  assert.equal(weak.rawProduct, 12);
+  assert.equal(weak.score, 1);
+  assert.equal(weak.level, 'Lemah');
+
+  const mid = calculateFoggBehaviorScore({ motivation: 7, ability: 6, prompt: 7 });
+  assert.equal(mid.score, 29);
+  assert.equal(mid.level, 'Sedang');
+  assert.equal(mid.bottleneck, 'A');
+
+  const strong = calculateFoggBehaviorScore({ motivation: 9, ability: 8, prompt: 8 });
+  assert.equal(strong.score, 58);
+  assert.equal(strong.level, 'Kuat');
+
+  // Clamping boundaries
+  const clamped = calculateFoggBehaviorScore({ motivation: 15, ability: -2, prompt: 10 });
+  assert.equal(clamped.m, 10);
+  assert.equal(clamped.a, 1);
+  assert.equal(clamped.p, 10);
+  assert.equal(clamped.score, 10);
+
+  // Lally automaticity curve: t=0 -> 0%, t=66 -> ~95%
+  const day0 = calculateHabitAutomaticity(0);
+  assert.equal(day0.percent, 0);
+  assert.equal(day0.stageLabel, 'Belum Mulai');
+  assert.equal(day0.daysTo95, 66);
+
+  const day66 = calculateHabitAutomaticity(66);
+  assert.ok(day66.percent >= 94.5 && day66.percent <= 95.5);
+  assert.equal(day66.stageLabel, 'Sudah Otomatis');
+  assert.equal(day66.daysTo95, 0);
+
+  // High severity + high occurrence + strong Fogg loop -> surfaces amygdala & habit loop insights
+  const riskyInsights = derivePsychologyInsights({
+    s: 8,
+    o: 7,
+    d: 7,
+    rpn: 392,
+    ap: 'H',
+    m: 8,
+    a: 8,
+    p: 8,
+    foggScore: 51,
+    automaticityPct: 70,
+    days: 30,
+    lens: 'prevent',
+  });
+  assert.ok(riskyInsights.length >= 2 && riskyInsights.length <= 3);
+  assert.equal(riskyInsights[0].id, 'amygdala-negativity');
+  assert.ok(riskyInsights.some((i) => i.id === 'habit-loop-strong'));
+
+  // Build lens + low friction gap -> intention-behavior gap & positive reinforcement
+  const buildGapInsights = derivePsychologyInsights({
+    s: 3,
+    o: 2,
+    d: 3,
+    rpn: 18,
+    ap: 'L',
+    m: 8,
+    a: 7,
+    p: 3,
+    foggScore: 17,
+    automaticityPct: 15,
+    days: 4,
+    lens: 'build',
+  });
+  assert.ok(buildGapInsights.some((i) => i.id === 'intention-behavior-gap'));
+
+  // Strong build lens -> positive reinforcement insight
+  const buildStrongInsights = derivePsychologyInsights({
+    s: 3,
+    o: 2,
+    d: 2,
+    rpn: 12,
+    ap: 'L',
+    m: 9,
+    a: 9,
+    p: 8,
+    foggScore: 65,
+    automaticityPct: 80,
+    days: 36,
+    lens: 'build',
+  });
+  assert.ok(buildStrongInsights.some((i) => i.id === 'positive-reinforcement-build'));
+});
+
 
 
 

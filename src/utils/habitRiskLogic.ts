@@ -997,4 +997,291 @@ export function calculateFMEAMitigation(input: {
   };
 }
 
+export type FoggBehaviorLevel = 'Lemah' | 'Sedang' | 'Kuat';
+export type HabitBehaviorLens = 'prevent' | 'build';
+
+export interface FoggBehaviorResult {
+  m: number;
+  a: number;
+  p: number;
+  rawProduct: number; // 1–1000
+  score: number; // 0–100 normalized: Math.round((M * A * P) / 10)
+  level: FoggBehaviorLevel;
+  bottleneck: 'M' | 'A' | 'P' | 'Seimbang';
+  bottleneckLabel: string;
+}
+
+export function calculateFoggBehaviorScore(input: {
+  motivation: number;
+  ability: number;
+  prompt: number;
+}): FoggBehaviorResult {
+  const safeM = Math.max(1, Math.min(10, Math.round(input.motivation)));
+  const safeA = Math.max(1, Math.min(10, Math.round(input.ability)));
+  const safeP = Math.max(1, Math.min(10, Math.round(input.prompt)));
+  const rawProduct = safeM * safeA * safeP;
+  const score = Math.round(rawProduct / 10);
+
+  let level: FoggBehaviorLevel = 'Lemah';
+  if (score >= 55) {
+    level = 'Kuat';
+  } else if (score >= 25) {
+    level = 'Sedang';
+  }
+
+  let bottleneck: 'M' | 'A' | 'P' | 'Seimbang' = 'Seimbang';
+  let bottleneckLabel = 'Ketiga faktor seimbang';
+  if (!(safeM === safeA && safeA === safeP)) {
+    const minVal = Math.min(safeM, safeA, safeP);
+    if (safeM === minVal) {
+      bottleneck = 'M';
+      bottleneckLabel = 'Motivasi (M) paling rendah';
+    } else if (safeA === minVal) {
+      bottleneck = 'A';
+      bottleneckLabel = 'Kemudahan (A) paling rendah';
+    } else {
+      bottleneck = 'P';
+      bottleneckLabel = 'Pemicu (P) paling rendah';
+    }
+  }
+
+  return {
+    m: safeM,
+    a: safeA,
+    p: safeP,
+    rawProduct,
+    score,
+    level,
+    bottleneck,
+    bottleneckLabel,
+  };
+}
+
+export interface HabitAutomaticityResult {
+  days: number;
+  tau: number;
+  ratio: number; // 0–1
+  percent: number; // 0–100 (1 decimal)
+  stageLabel: string;
+  daysTo95: number;
+}
+
+export function calculateHabitAutomaticity(
+  daysCompleted: number,
+  tau = 22
+): HabitAutomaticityResult {
+  const safeDays = Math.max(0, Math.round(Number.isFinite(daysCompleted) ? daysCompleted : 0));
+  const safeTau = Math.max(1, Number.isFinite(tau) ? tau : 22);
+  const ratio = Math.max(0, Math.min(1, 1 - Math.exp(-safeDays / safeTau)));
+  const percent = Math.round(ratio * 1000) / 10;
+  const target95Day = Math.ceil(Math.log(20) * safeTau); // ~66 days at tau=22
+  const daysTo95 = Math.max(0, target95Day - safeDays);
+
+  let stageLabel = 'Belum Mulai';
+  if (safeDays === 0) {
+    stageLabel = 'Belum Mulai';
+  } else if (safeDays < 10) {
+    stageLabel = 'Adaptasi Awal';
+  } else if (safeDays < 22) {
+    stageLabel = 'Mulai Terbentuk';
+  } else if (safeDays < 45) {
+    stageLabel = 'Menuju Otomatis';
+  } else if (safeDays < target95Day) {
+    stageLabel = 'Hampir Otomatis';
+  } else {
+    stageLabel = 'Sudah Otomatis';
+  }
+
+  return {
+    days: safeDays,
+    tau: safeTau,
+    ratio,
+    percent,
+    stageLabel,
+    daysTo95,
+  };
+}
+
+export interface HabitPsychologyInsight {
+  id: string;
+  title: string;
+  tag: string;
+  principle: string;
+  tone: 'amber' | 'rose' | 'sky' | 'emerald' | 'indigo';
+  why: string;
+  action: string;
+}
+
+export function derivePsychologyInsights(input: {
+  s: number;
+  o: number;
+  d: number;
+  rpn: number;
+  ap: ActionPriorityLevel;
+  m: number;
+  a: number;
+  p: number;
+  foggScore: number;
+  automaticityPct: number;
+  days: number;
+  lens: HabitBehaviorLens;
+}): HabitPsychologyInsight[] {
+  const { s, o, d, rpn, ap, m, a, p, foggScore, automaticityPct, days, lens } = input;
+  const candidates: Array<{ priority: number; item: HabitPsychologyInsight }> = [];
+
+  if (s >= 7 && (o >= 5 || ap === 'H')) {
+    candidates.push({
+      priority: 95 + (ap === 'H' ? 5 : 0),
+      item: {
+        id: 'amygdala-negativity',
+        title: 'Kewaspadaan Berlebih & Bias Negatif',
+        tag: `S=${s} · O=${o}`,
+        principle: 'Amygdala Hijack & Negativity Bias',
+        tone: 'rose',
+        why: 'Saat dampak dirasa berat (S tinggi) dan cukup sering terjadi, otak emosional lebih cepat aktif dibanding logika sehingga dorongan bereaksi spontan menguat.',
+        action: 'Beri jeda napas tenang 10 detik sebelum memutuskan sesuatu agar logika kembali mengambil alih.',
+      },
+    });
+  }
+
+  if (lens === 'prevent' && (foggScore >= 50 || (o >= 6 && p >= 6))) {
+    candidates.push({
+      priority: 92,
+      item: {
+        id: 'habit-loop-strong',
+        title: 'Siklus Kebiasaan Berpemicu Kuat',
+        tag: `B=${foggScore}/100 · P=${p}`,
+        principle: 'Habit Loop (Cue → Routine → Reward)',
+        tone: 'amber',
+        why: 'Pemicu jelas (P tinggi) bertemu kemudahan dan dorongan membuat siklus risiko berjalan cepat hampir tanpa hambatan.',
+        action: 'Terapkan kontrol lingkungan: jauhkan pemicu utama atau tambah 1 langkah penghambat sebelum kebiasaan itu muncul.',
+      },
+    });
+  }
+
+  if (d >= 7 || (s >= 7 && d >= 6)) {
+    candidates.push({
+      priority: 86,
+      item: {
+        id: 'hypervigilance-confirmation',
+        title: 'Sulit Dideteksi & Bias Konfirmasi',
+        tag: `D=${d}/10`,
+        principle: 'Hypervigilance & Confirmation Bias',
+        tone: 'indigo',
+        why: 'Nilai deteksi tinggi (D tinggi) berarti tanda awal sering terlewat, sehingga otak cenderung menebak atau terus mencari bukti bahaya yang belum tentu nyata.',
+        action: 'Gunakan pengingat atau daftar cek sederhana (fakta tertulis) untuk menurunkan nilai D secara objektif.',
+      },
+    });
+  }
+
+  if (m >= 6 && p <= 4) {
+    candidates.push({
+      priority: 84,
+      item: {
+        id: 'intention-behavior-gap',
+        title: 'Kesenjangan Niat dan Tindakan',
+        tag: `M=${m} · P=${p}`,
+        principle: 'Intention–Behavior Gap',
+        tone: 'sky',
+        why: 'Motivasi sebenarnya sudah baik (M tinggi), tetapi pemicu pengingatnya lemah (P rendah) sehingga niat sering terlewat begitu saja.',
+        action: 'Gunakan kalimat pemicu spesifik: "Setelah [rutinitas harian], saya langsung [tindakan kecil]."',
+      },
+    });
+  }
+
+  if (automaticityPct >= 60 || (days >= 22 && lens === 'prevent' && o >= 5)) {
+    candidates.push({
+      priority: lens === 'prevent' ? 80 : 78,
+      item: {
+        id: 'system-1-autopilot',
+        title: 'Mode Autopilot (Sistem 1)',
+        tag: `A(${days})=${Math.round(automaticityPct)}%`,
+        principle: 'Dual-Process Theory (System 1 vs 2)',
+        tone: lens === 'prevent' ? 'amber' : 'emerald',
+        why:
+          lens === 'prevent'
+            ? 'Jalur kebiasaan sudah cukup otomatis sehingga sering berjalan tanpa disadari pikiran sadar (Sistem 2).'
+            : 'Pengulangan konsisten membuat otak menghemat energi karena perilaku mulai berpindah ke mode otomatis.',
+        action:
+          lens === 'prevent'
+            ? 'Ubah posisi atau urutan aktivitas harian untuk "membangunkan" kesadaran sebelum pola lama terpicu.'
+            : 'Jaga konsistensi pada waktu dan tempat yang sama agar jalur saraf ini makin kokoh.',
+      },
+    });
+  }
+
+  if (m <= 4 || a <= 4) {
+    candidates.push({
+      priority: 75,
+      item: {
+        id: 'present-bias-friction',
+        title: 'Bias Masa Kini & Kelelahan Energi',
+        tag: `M=${m} · A=${a}`,
+        principle: 'Present Bias & Cognitive Friction',
+        tone: 'sky',
+        why:
+          lens === 'prevent'
+            ? 'Saat energi atau kemudahan rendah, otak cenderung memilih jalan paling singkat dan nyaman sesaat.'
+            : 'Langkah yang terasa berat (A rendah) atau kurang menarik (M rendah) memicu otak menunda demi kenyamanan instan.',
+        action:
+          lens === 'prevent'
+            ? 'Permudah alternatif positifnya (mis. siapkan dari awal) dan persulit akses ke kebiasaan berisiko.'
+            : 'Kecilkan target menjadi versi 2 menit agar kemampuan (A) naik tanpa bergantung pada semangat besar.',
+      },
+    });
+  }
+
+  if (lens === 'build' && foggScore >= 50) {
+    candidates.push({
+      priority: 90,
+      item: {
+        id: 'positive-reinforcement-build',
+        title: 'Penguatan Positif & Neuroplastisitas',
+        tag: `B=${foggScore}/100`,
+        principle: 'Positive Reinforcement (Operant Conditioning)',
+        tone: 'emerald',
+        why: 'Kombinasi dorongan, kemudahan, dan pemicu yang kuat menciptakan peluang besar bagi otak untuk mengulang dan mengunci kebiasaan baik.',
+        action: 'Beri tanda selesai atau apresiasi kecil segera setelah melakukannya agar otak mencatat rasa berhasil.',
+      },
+    });
+  }
+
+  if (rpn < 100 && s < 7 && candidates.length < 2) {
+    candidates.push({
+      priority: 65,
+      item: {
+        id: 'calm-neuroplasticity',
+        title: 'Kondisi Terkendali & Ruang Belajar',
+        tag: `RPN=${rpn}`,
+        principle: 'Regulasi Emosi & Neuroplastisitas',
+        tone: 'emerald',
+        why: 'Skor risiko relatif rendah memberi ruang aman bagi otak untuk membentuk pola pikir dan kebiasaan baru dengan tenang.',
+        action: 'Pertahankan ritme evaluasi berkala dan fokus menaikkan konsistensi kecil tiap hari.',
+      },
+    });
+  }
+
+  // Fallback so UI always offers grounded behavioral perspective
+  if (candidates.length === 0) {
+    candidates.push({
+      priority: 50,
+      item: {
+        id: 'balanced-loop',
+        title: 'Keseimbangan Faktor Kebiasaan',
+        tag: `B=${foggScore}/100`,
+        principle: 'Fogg Behavior Model (B = M × A × P)',
+        tone: 'sky',
+        why: 'Skor risiko dan faktor perilaku berada di rentang menengah sehingga perubahan kecil pada satu faktor sudah terasa dampaknya.',
+        action: 'Pilih satu faktor termudah untuk diatur lebih dulu—biasanya kemudahan (A) atau pemicu (P).',
+      },
+    });
+  }
+
+  return candidates
+    .sort((x, y) => y.priority - x.priority)
+    .slice(0, 3)
+    .map((c) => c.item);
+}
+
+
 
