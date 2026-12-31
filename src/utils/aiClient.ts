@@ -13,6 +13,7 @@ import {
   parseQuickAddLocally,
   reconcileQuickAddDueDateTime,
 } from './plannerLogic';
+import { buildStudyAssistantSystemInstruction } from './appContextForAI';
 
 const VALID_CATEGORIES: TaskCategory[] = [
   'Matematika',
@@ -320,7 +321,8 @@ export interface GeminiAttachmentPayload {
 function buildSimulatedChatReply(
   lastUserMessage: string,
   attachmentNames: string[],
-  fallbackReason?: string
+  fallbackReason?: string,
+  offlineReplyOverride?: string | null
 ): {
   reply: string;
   source: 'simulasi';
@@ -330,13 +332,15 @@ function buildSimulatedChatReply(
   const clean = lastUserMessage.trim().toLowerCase();
   let reply: string;
 
-  if (attachmentNames.length > 0) {
+  if (offlineReplyOverride && offlineReplyOverride.trim()) {
+    reply = offlineReplyOverride.trim();
+  } else if (attachmentNames.length > 0) {
     reply = `Saya menerima lampiran file (${attachmentNames.join(', ')})${
       lastUserMessage.trim() ? ` beserta pesan "${lastUserMessage.trim()}"` : ''
     }. Saat ini koneksi Gemini sedang dalam Mode Simulasi lokal, jadi analisa file belum dapat dijalankan. Pastikan Google Gemini API Key sudah aktif dan Mode Simulasi tidak dicentang di Setelan.`;
   } else if (/^(halo|hai|hi|hello|pagi|siang|sore|malam|assalamualaikum|p)\b/.test(clean)) {
     reply =
-      'Halo! Ada yang ingin ditanyakan atau didiskusikan hari ini? (Catatan: saat ini Mode Simulasi aktif — isi Google Gemini API Key di Setelan untuk respons AI penuh.)';
+      'Halo! Ada yang ingin ditanyakan atau didiskusikan hari ini? Kamu juga bisa menanyakan fitur maupun progresmu di **BelajarKu**. (Catatan: saat ini Mode Simulasi aktif — isi Google Gemini API Key di Setelan untuk respons AI penuh.)';
   } else if (/terima\s*kasih|makasih|thanks/.test(clean)) {
     reply = 'Sama-sama! Kalau ada yang mau ditanyakan lagi, tinggal ketik saja ya.';
   } else {
@@ -351,8 +355,7 @@ function buildSimulatedChatReply(
   };
 }
 
-const GEMINI_SYSTEM_INSTRUCTION =
-  'Anda adalah asisten belajar yang ramah, santai, dan membantu. Jawablah secara natural dalam Bahasa Indonesia seperti obrolan biasa. Jika pengguna hanya menyapa atau bertanya hal ringan, balas dengan singkat dan akrab tanpa format poin atau tugas belajar yang berlebihan. Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, dokumen teks, atau kode), analisa isi file tersebut dengan cermat lalu jelaskan dengan runtut, jelas, dan mudah dipahami pelajar. Gunakan format Markdown yang rapi (berikan spasi setelah tanda baca sebelum/sesudah **tebal**) dan tulis semua rumus, variabel berindeks, serta pangkat dalam format LaTeX ($...$ untuk sebaris atau $$...$$ untuk baris khusus, misalnya $V_{\\text{ef}}$, $V_{\\text{rms}}$, $V_m$, $I_{\\text{ef}}$).';
+const GEMINI_SYSTEM_INSTRUCTION = buildStudyAssistantSystemInstruction(false);
 
 const PUBLIC_GEMINI_REST_FALLBACKS = [
   'gemini-3.5-flash-lite',
@@ -646,7 +649,11 @@ export async function chatWithStudyAssistant(
     attachments?: GeminiAttachmentPayload[];
   }>,
   settings: AISettings,
-  onChunk?: (partialText: string) => void
+  onChunk?: (partialText: string) => void,
+  chatOptions?: {
+    systemInstruction?: string;
+    offlineReplyOverride?: string | null;
+  }
 ): Promise<{
   reply: string;
   source: 'gemini' | 'simulasi';
@@ -656,12 +663,16 @@ export async function chatWithStudyAssistant(
   const lastUserEntry = [...messages].reverse().find((m) => m.role === 'user');
   const lastUserMsg = lastUserEntry?.content || '';
   const lastAttachmentNames = (lastUserEntry?.attachments || []).map((a) => a.name);
+  const resolvedSystemInstruction =
+    chatOptions?.systemInstruction?.trim() || GEMINI_SYSTEM_INSTRUCTION;
+  const offlineOverride = chatOptions?.offlineReplyOverride || null;
 
   if (settings.simulationMode) {
     return buildSimulatedChatReply(
       lastUserMsg,
       lastAttachmentNames,
-      'Mode Simulasi dipaksa aktif di Setelan.'
+      'Mode Simulasi dipaksa aktif di Setelan.',
+      offlineOverride
     );
   }
 
@@ -682,6 +693,7 @@ export async function chatWithStudyAssistant(
         customApiKey: settings.geminiApiKey?.trim() || undefined,
         stream: Boolean(onChunk),
         clientTimeContext: liveTime.summary,
+        systemInstruction: resolvedSystemInstruction,
       }),
     });
 
@@ -698,9 +710,13 @@ export async function chatWithStudyAssistant(
         messages,
         settings,
         onChunk,
-        controller.signal
+        controller.signal,
+        { systemInstruction: resolvedSystemInstruction }
       );
       clearTimeout(timeoutId);
+      if (directResult.source === 'simulasi' && offlineOverride) {
+        return { ...directResult, reply: offlineOverride };
+      }
       return directResult;
     }
 
@@ -780,7 +796,7 @@ export async function chatWithStudyAssistant(
           : streamError
           ? `Gemini API gagal: ${String(streamError).slice(0, 120)}`
           : 'Respons model kosong.';
-      return buildSimulatedChatReply(lastUserMsg, lastAttachmentNames, reason);
+      return buildSimulatedChatReply(lastUserMsg, lastAttachmentNames, reason, offlineOverride);
     }
 
     const data = await response.json().catch(() => ({}));
@@ -793,7 +809,7 @@ export async function chatWithStudyAssistant(
           : data?.error
           ? `Gemini API gagal: ${String(data.error).slice(0, 120)}`
           : `Server mengembalikan status ${response.status}`;
-      return buildSimulatedChatReply(lastUserMsg, lastAttachmentNames, reason);
+      return buildSimulatedChatReply(lastUserMsg, lastAttachmentNames, reason, offlineOverride);
     }
 
     return {
@@ -808,9 +824,13 @@ export async function chatWithStudyAssistant(
           messages,
           settings,
           onChunk,
-          controller.signal
+          controller.signal,
+          { systemInstruction: resolvedSystemInstruction }
         );
         clearTimeout(timeoutId);
+        if (directResult.source === 'simulasi' && offlineOverride) {
+          return { ...directResult, reply: offlineOverride };
+        }
         return directResult;
       } catch {
         // fall through to standard error reply
@@ -823,6 +843,6 @@ export async function chatWithStudyAssistant(
           ? 'Koneksi ke AI melebihi batas waktu. Coba perkecil ukuran file atau kirim ulang.'
           : err.message
         : 'Gagal menghubungi server AI';
-    return buildSimulatedChatReply(lastUserMsg, lastAttachmentNames, msg);
+    return buildSimulatedChatReply(lastUserMsg, lastAttachmentNames, msg, offlineOverride);
   }
 }

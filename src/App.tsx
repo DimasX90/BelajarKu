@@ -1795,6 +1795,26 @@ export default function App() {
                   onDeleteSession={handleDeleteSavedSession}
                   onClearAllSessions={handleClearAllChatSessions}
                   settings={aiSettings}
+                  appContext={{
+                    profile: activeProfile,
+                    tasks,
+                    focusBlocks,
+                    habits,
+                    goals,
+                    riskLogs,
+                    tempRiskEvents,
+                    notes,
+                    pomodoro: {
+                      completedSessions: pomodoro.completedSessions,
+                      isRunning: pomodoro.isRunning,
+                      phase: pomodoro.phase,
+                      secondsLeft: pomodoro.secondsLeft,
+                      targetLabel:
+                        pomodoro.selectedTask?.title ||
+                        pomodoro.selectedHabit?.name ||
+                        'Fokus Bebas',
+                    },
+                  }}
                 />
               )}
 

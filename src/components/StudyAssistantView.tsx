@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Database,
   Download,
   FileCode2,
   FileText,
@@ -22,6 +23,12 @@ import {
   chatWithStudyAssistant,
   type GeminiAttachmentPayload,
 } from '../utils/aiClient';
+import {
+  buildBelajarKuProgressSummary,
+  buildLocalBelajarKuInsightReply,
+  buildStudyAssistantSystemInstruction,
+  type BelajarKuAIContextInput,
+} from '../utils/appContextForAI';
 import { formatChatTimestamp } from '../utils/chatHistory';
 import { AssistantMarkdown } from './AssistantMarkdown';
 
@@ -36,6 +43,7 @@ interface StudyAssistantViewProps {
   onDeleteSession: (sessionId: string) => void;
   onClearAllSessions: () => void;
   settings: AISettings;
+  appContext?: BelajarKuAIContextInput;
 }
 
 interface PendingAttachment {
@@ -281,6 +289,7 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
   onDeleteSession,
   onClearAllSessions,
   settings,
+  appContext,
 }) => {
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -291,6 +300,36 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentPreviewState | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const contextPrefKey = `belajarku_ai_include_data_${appContext?.profile || 'pelajar'}`;
+  const [includeAppData, setIncludeAppData] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(contextPrefKey);
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(contextPrefKey);
+      setIncludeAppData(saved === null ? true : saved === 'true');
+    } catch {
+      setIncludeAppData(true);
+    }
+  }, [contextPrefKey]);
+
+  const toggleIncludeAppData = () => {
+    setIncludeAppData((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(contextPrefKey, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -497,8 +536,8 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
     }
   };
 
-  const sendMessage = async () => {
-    const trimmed = input.trim();
+  const sendMessage = async (overrideText?: string) => {
+    const trimmed = (overrideText !== undefined ? overrideText : input).trim();
     if ((!trimmed && pendingAttachments.length === 0) || isLoading) return;
 
     setFileError(null);
@@ -554,9 +593,29 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
         };
       });
 
-      const res = await chatWithStudyAssistant(apiMessages, settings, (partialText) => {
-        setStreamingReply(partialText);
-      });
+      const progressSummary =
+        includeAppData && appContext ? buildBelajarKuProgressSummary(appContext) : undefined;
+      const systemInstruction = buildStudyAssistantSystemInstruction(
+        includeAppData && Boolean(appContext),
+        progressSummary
+      );
+      const offlineReplyOverride = buildLocalBelajarKuInsightReply(
+        trimmed,
+        includeAppData && Boolean(appContext),
+        appContext
+      );
+
+      const res = await chatWithStudyAssistant(
+        apiMessages,
+        settings,
+        (partialText) => {
+          setStreamingReply(partialText);
+        },
+        {
+          systemInstruction,
+          offlineReplyOverride,
+        }
+      );
       const assistantMsg: ChatMessage = {
         id: `msg-${Date.now()}-a`,
         role: 'assistant',
@@ -842,8 +901,25 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
         {messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-4 gap-3">
             <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] max-w-sm leading-relaxed">
-              Mulai obrolan atau unggah file (foto soal, PDF, catatan, atau kode) untuk dianalisa AI — riwayat tersimpan otomatis di perangkat.
+              Tanyakan materi, unggah file, atau minta AI menganalisa perkembanganmu di{' '}
+              <strong className="text-[#1F2329] dark:text-[#F3F4F6]">BelajarKu</strong> (Tugas, Kebiasaan, Tujuan, &amp; Risiko).
             </p>
+            <div className="flex flex-wrap items-center justify-center gap-2 max-w-md">
+              {[
+                'Analisa perkembangan Tujuan & Risiko saya',
+                'Tugas apa yang harus diprioritaskan?',
+                'Rangkum progres Kebiasaan & streak saya',
+              ].map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => void sendMessage(prompt)}
+                  className="px-3 py-1.5 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] hover:border-[#DE4C3A]/50 hover:bg-[#FFF5F3] dark:hover:bg-[#2F1D1B] text-[11px] font-medium text-[#374151] dark:text-[#E5E7EB] transition-colors cursor-pointer"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
@@ -917,6 +993,24 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
         onSubmit={handleSubmit}
         className="mt-3 rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-2.5 space-y-2 shrink-0"
       >
+        {appContext && (
+          <div className="flex items-center justify-between gap-2 px-1">
+            <button
+              type="button"
+              onClick={toggleIncludeAppData}
+              aria-pressed={includeAppData}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                includeAppData
+                  ? 'border-[#1E3A5F]/30 dark:border-sky-500/40 bg-[#EEF2F7] dark:bg-sky-950/40 text-[#1E3A5F] dark:text-sky-300'
+                  : 'border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] text-[#6B7280] dark:text-[#9CA3AF]'
+              }`}
+            >
+              <Database className="w-3 h-3 shrink-0" />
+              <span>{includeAppData ? 'Baca data BelajarKu: Aktif' : 'Baca data BelajarKu: Nonaktif'}</span>
+            </button>
+          </div>
+        )}
+
         {(pendingAttachments.length > 0 || isPreparingFiles) && (
           <div className="flex flex-wrap items-center gap-2 px-1 pt-0.5">
             {pendingAttachments.map((item) =>
