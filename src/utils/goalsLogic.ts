@@ -1,4 +1,4 @@
-import type { GoalDurationUnit, HabitGoalItem, HabitItem } from '../types/planner';
+import type { GoalDurationUnit, GoalNote, HabitGoalItem, HabitItem } from '../types/planner';
 import {
   addDaysToDateKey,
   getHabitDailyProgress,
@@ -54,6 +54,32 @@ export interface GoalProgressSummary {
 export function generateGoalId(): string {
   const rand = Math.random().toString(36).slice(2, 7);
   return `goal-${Date.now().toString(36)}-${rand}`;
+}
+
+export function createGoalNote(text: string): GoalNote {
+  const rand = Math.random().toString(36).slice(2, 7);
+  return {
+    id: `gnote-${Date.now().toString(36)}-${rand}`,
+    text: text.trim(),
+    createdAt: new Date().toISOString(),
+  };
+}
+
+export function convertGoalMilestoneToNote(
+  goal: HabitGoalItem,
+  milestoneId: string
+): HabitGoalItem {
+  const milestones = goal.milestones || [];
+  const target = milestones.find((m) => m.id === milestoneId);
+  if (!target) return goal;
+  const remainingMilestones = milestones.filter((m) => m.id !== milestoneId);
+  const existingNotes = goal.notes || [];
+  const noteText = target.title.trim();
+  return {
+    ...goal,
+    milestones: remainingMilestones.length > 0 ? remainingMilestones : undefined,
+    notes: noteText ? [...existingNotes, createGoalNote(noteText)] : existingNotes.length > 0 ? existingNotes : undefined,
+  };
 }
 
 function parseDateKey(dateKey: string): Date {

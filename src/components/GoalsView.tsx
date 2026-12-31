@@ -7,6 +7,7 @@ import {
   Plus,
   RotateCcw,
   ShieldAlert,
+  StickyNote,
   Target,
   Trash2,
 } from 'lucide-react';
@@ -28,6 +29,9 @@ interface GoalsViewProps {
   onDeleteGoal: (goalId: string) => void;
   onToggleGoalCompleted: (goalId: string) => void;
   onToggleMilestone: (goalId: string, milestoneId: string) => void;
+  onAddGoalNote?: (goalId: string, text: string) => void;
+  onDeleteGoalNote?: (goalId: string, noteId: string) => void;
+  onConvertMilestoneToNote?: (goalId: string, milestoneId: string) => void;
   onToggleHabitToday: (habitId: string, dateKey: string) => void;
   onGoToHabits: () => void;
   onAnalyzeGoalRisk?: (goalId: string) => void;
@@ -107,12 +111,17 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
   onDeleteGoal,
   onToggleGoalCompleted,
   onToggleMilestone,
+  onAddGoalNote,
+  onDeleteGoalNote,
+  onConvertMilestoneToNote,
   onToggleHabitToday,
   onGoToHabits,
   onAnalyzeGoalRisk,
   tempRiskBoostPct = 0,
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'active' | 'completed'>('all');
+  const [addingNoteGoalId, setAddingNoteGoalId] = useState<string | null>(null);
+  const [draftNoteText, setDraftNoteText] = useState('');
   const todayKey = getLocalDateKey();
 
   const enrichedGoals = useMemo(
@@ -432,34 +441,138 @@ export const GoalsView: React.FC<GoalsViewProps> = ({
                     </p>
                     <div className="space-y-1.5">
                       {goal.milestones.map((ms) => (
-                        <button
+                        <div
                           key={ms.id}
-                          type="button"
-                          onClick={() => onToggleMilestone(goal.id, ms.id)}
-                          aria-pressed={ms.completed}
-                          className="w-full text-left px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#24262B] hover:bg-[#F9FAFB] dark:hover:bg-[#2C2E33] flex items-center gap-2.5 cursor-pointer min-h-[38px]"
+                          className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#24262B] hover:bg-[#F9FAFB] dark:hover:bg-[#2C2E33] flex items-center gap-1 pr-1.5"
                         >
-                          <span
-                            className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                              ms.completed
-                                ? 'bg-emerald-600 border-emerald-600 text-white'
-                                : 'border-[#C7CCD4] dark:border-[#4B505C]'
-                            }`}
+                          <button
+                            type="button"
+                            onClick={() => onToggleMilestone(goal.id, ms.id)}
+                            aria-pressed={ms.completed}
+                            className="flex-1 min-w-0 text-left px-3 py-2 flex items-center gap-2.5 cursor-pointer min-h-[38px]"
                           >
-                            {ms.completed && <Check className="w-3 h-3 stroke-[3]" />}
-                          </span>
-                          <span
-                            className={`text-xs leading-snug ${
-                              ms.completed
-                                ? 'line-through text-[#9CA3AF] dark:text-[#6B7280]'
-                                : 'text-[#1F2329] dark:text-[#F3F4F6]'
-                            }`}
-                          >
-                            {ms.title}
-                          </span>
-                        </button>
+                            <span
+                              className={`w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
+                                ms.completed
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'border-[#C7CCD4] dark:border-[#4B505C]'
+                              }`}
+                            >
+                              {ms.completed && <Check className="w-3 h-3 stroke-[3]" />}
+                            </span>
+                            <span
+                              className={`text-xs leading-snug break-words ${
+                                ms.completed
+                                  ? 'line-through text-[#9CA3AF] dark:text-[#6B7280]'
+                                  : 'text-[#1F2329] dark:text-[#F3F4F6]'
+                              }`}
+                            >
+                              {ms.title}
+                            </span>
+                          </button>
+                          {onConvertMilestoneToNote && (
+                            <button
+                              type="button"
+                              onClick={() => onConvertMilestoneToNote(goal.id, ms.id)}
+                              title="Ubah jadi Catatan (bukan tahapan)"
+                              aria-label={`Pindahkan "${ms.title}" ke catatan non-tahapan`}
+                              className="p-1.5 rounded-lg text-[#6B7280] hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 shrink-0 cursor-pointer"
+                            >
+                              <StickyNote className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* Non-Milestone Notes / Reminders */}
+                {((goal.notes && goal.notes.length > 0) || onAddGoalNote) && (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] tabular-nums">
+                        <StickyNote className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        <span>
+                          Catatan{goal.notes && goal.notes.length > 0 ? ` (${goal.notes.length})` : ''}
+                        </span>
+                      </p>
+                      {onAddGoalNote && addingNoteGoalId !== goal.id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAddingNoteGoalId(goal.id);
+                            setDraftNoteText('');
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 hover:underline cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>Tambah Catatan</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {goal.notes && goal.notes.length > 0 && (
+                      <div className="space-y-1.5">
+                        {goal.notes.map((note) => (
+                          <div
+                            key={note.id}
+                            className="px-3 py-2.5 rounded-xl border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/65 dark:bg-amber-950/20 flex items-start justify-between gap-2"
+                          >
+                            <p className="text-xs text-[#1F2329] dark:text-[#F3F4F6] whitespace-pre-wrap break-words leading-relaxed min-w-0 flex-1">
+                              {note.text}
+                            </p>
+                            {onDeleteGoalNote && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteGoalNote(goal.id, note.id)}
+                                aria-label="Hapus catatan tujuan"
+                                className="p-1 rounded-md text-[#6B7280] hover:text-red-600 hover:bg-white/70 dark:hover:bg-[#2C2E33] shrink-0 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {onAddGoalNote && addingNoteGoalId === goal.id && (
+                      <div className="rounded-xl border border-amber-300/80 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 p-2.5 space-y-2">
+                        <textarea
+                          rows={2}
+                          autoFocus
+                          value={draftNoteText}
+                          onChange={(e) => setDraftNoteText(e.target.value)}
+                          placeholder="Tulis catatan atau pengingat (tanpa kotak centang & tidak memengaruhi progres %)..."
+                          className="w-full px-2.5 py-2 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-xs text-[#1F2329] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-amber-400/40 resize-none"
+                        />
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddingNoteGoalId(null);
+                              setDraftNoteText('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-white dark:bg-[#1E1F22] text-[11px] font-medium text-[#4B5563] dark:text-[#D1D5DB] cursor-pointer"
+                          >
+                            Batal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!draftNoteText.trim()}
+                            onClick={() => {
+                              onAddGoalNote(goal.id, draftNoteText);
+                              setDraftNoteText('');
+                              setAddingNoteGoalId(null);
+                            }}
+                            className="px-3 py-1 rounded-lg bg-[#DE4C3A] text-white text-[11px] font-semibold hover:bg-[#C93F2E] disabled:opacity-40 cursor-pointer"
+                          >
+                            Simpan Catatan
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
 

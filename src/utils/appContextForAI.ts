@@ -170,8 +170,12 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     for (const goal of goals.slice(0, 8)) {
       const progress = calculateGoalProgress(goal, habits, todayKey);
       const linkedNames = progress.linkedHabits.map((h) => h.name).join(', ');
+      const notesSnippet =
+        goal.notes && goal.notes.length > 0
+          ? `, catatan: ${goal.notes.slice(0, 2).map((n) => `"${n.text.slice(0, 80)}"`).join('; ')}${goal.notes.length > 2 ? ` (+${goal.notes.length - 2} lagi)` : ''}`
+          : '';
       lines.push(
-        `- ${goal.title}: ${progress.percent}% (${progress.statusLabel}), check-in ${progress.completedCheckIns}/${progress.targetCheckIns}, milestone ${progress.milestonesDone}/${progress.milestonesTotal}, target ${formatGoalDateIndo(goal.targetDate)} (${progress.daysRemaining} hr lagi)${linkedNames ? `, kebiasaan: ${linkedNames}` : ''}`
+        `- ${goal.title}: ${progress.percent}% (${progress.statusLabel}), check-in ${progress.completedCheckIns}/${progress.targetCheckIns}, milestone ${progress.milestonesDone}/${progress.milestonesTotal}, target ${formatGoalDateIndo(goal.targetDate)} (${progress.daysRemaining} hr lagi)${linkedNames ? `, kebiasaan: ${linkedNames}` : ''}${notesSnippet}`
       );
     }
     if (goals.length > 8) {

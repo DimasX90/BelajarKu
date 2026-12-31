@@ -4,8 +4,10 @@ import type { HabitGoalItem, HabitItem } from '../types/planner';
 import {
   calculateGoalProgress,
   computeGoalTargetDate,
+  convertGoalMilestoneToNote,
   countDaysBetweenInclusive,
   countScheduledCheckInsInRange,
+  createGoalNote,
   formatGoalDateIndo,
   formatGoalDurationLabel,
 } from './goalsLogic';
@@ -109,4 +111,47 @@ test('calculateGoalProgress aggregates linked habits, milestones, override targe
   );
   assert.equal(overdue.status, 'overdue');
   assert.equal(overdue.daysRemaining, 0);
+});
+
+test('non-milestone goal notes never affect progress percentage and convert cleanly from milestones', () => {
+  const goalWithMilestone: HabitGoalItem = {
+    id: 'g-note-1',
+    title: 'Fokus di Sekolah',
+    category: 'Belajar',
+    color: 'rose',
+    durationValue: 4,
+    durationUnit: 'weeks',
+    startDate: '2026-12-01',
+    targetDate: '2026-12-28',
+    linkedHabitIds: [],
+    milestones: [
+      {
+        id: 'ms-reminder',
+        title: 'Laksanakan tugas yang direncanakan agar fokus meningkat saat di sekolah',
+        completed: false,
+      },
+    ],
+    createdAt: '2026-12-01T00:00:00.000Z',
+  };
+
+  // Converting milestone moves text to notes and clears milestone count
+  const converted = convertGoalMilestoneToNote(goalWithMilestone, 'ms-reminder');
+  assert.equal(converted.milestones, undefined);
+  assert.equal(converted.notes?.length, 1);
+  assert.equal(
+    converted.notes?.[0].text,
+    'Laksanakan tugas yang direncanakan agar fokus meningkat saat di sekolah'
+  );
+
+  // Adding extra notes still never alters percent, status, or milestonesTotal
+  const withMoreNotes: HabitGoalItem = {
+    ...converted,
+    notes: [...(converted.notes || []), createGoalNote('Tidur cukup sebelum ujian')],
+  };
+  const prog = calculateGoalProgress(withMoreNotes, [], '2026-12-05');
+  assert.equal(prog.milestonesTotal, 0);
+  assert.equal(prog.milestonesDone, 0);
+  assert.equal(prog.percent, 0);
+  assert.equal(prog.status, 'on_track');
+  assert.equal(prog.statusLabel, 'Aktif');
 });

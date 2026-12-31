@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Calendar, Check, Plus, Target, Trash2, X } from 'lucide-react';
+import { Calendar, Check, Plus, StickyNote, Target, Trash2, X } from 'lucide-react';
 import type {
   GoalDurationUnit,
   GoalMilestone,
+  GoalNote,
   HabitColor,
   HabitGoalItem,
   HabitItem,
@@ -16,6 +17,7 @@ import {
   computeGoalTargetDate,
   countDaysBetweenInclusive,
   countScheduledCheckInsInRange,
+  createGoalNote,
   formatGoalDateIndo,
   formatGoalDurationLabel,
 } from '../utils/goalsLogic';
@@ -65,12 +67,15 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
   const [targetCheckInsInput, setTargetCheckInsInput] = useState('');
   const [milestones, setMilestones] = useState<GoalMilestone[]>([]);
   const [newMilestoneTitle, setNewMilestoneTitle] = useState('');
+  const [notes, setNotes] = useState<GoalNote[]>([]);
+  const [newNoteText, setNewNoteText] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
     setError('');
     setNewMilestoneTitle('');
+    setNewNoteText('');
     if (editingGoal) {
       setTitle(editingGoal.title);
       setDescription(editingGoal.description || '');
@@ -86,6 +91,7 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
           : ''
       );
       setMilestones(editingGoal.milestones ? editingGoal.milestones.map((m) => ({ ...m })) : []);
+      setNotes(editingGoal.notes ? editingGoal.notes.map((n) => ({ ...n })) : []);
     } else {
       setTitle('');
       setDescription('');
@@ -97,6 +103,7 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
       setLinkedHabitIds([]);
       setTargetCheckInsInput('');
       setMilestones([]);
+      setNotes([]);
     }
   }, [isOpen, editingGoal]);
 
@@ -144,6 +151,25 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
     setMilestones((prev) => prev.filter((m) => m.id !== milestoneId));
   };
 
+  const handleMoveMilestoneToNote = (milestone: GoalMilestone) => {
+    const trimmed = milestone.title.trim();
+    if (trimmed) {
+      setNotes((prev) => [...prev, createGoalNote(trimmed)]);
+    }
+    setMilestones((prev) => prev.filter((m) => m.id !== milestone.id));
+  };
+
+  const handleAddNote = () => {
+    const trimmed = newNoteText.trim();
+    if (!trimmed) return;
+    setNotes((prev) => [...prev, createGoalNote(trimmed)]);
+    setNewNoteText('');
+  };
+
+  const handleRemoveNote = (noteId: string) => {
+    setNotes((prev) => prev.filter((n) => n.id !== noteId));
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedTitle = title.trim();
@@ -171,6 +197,9 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
     const cleanedMilestones = milestones
       .map((m) => ({ ...m, title: m.title.trim() }))
       .filter((m) => m.title.length > 0);
+    const cleanedNotes = notes
+      .map((n) => ({ ...n, text: n.text.trim() }))
+      .filter((n) => n.text.length > 0);
 
     onSave({
       title: trimmedTitle,
@@ -185,6 +214,7 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
       targetCheckIns:
         parsedOverride && parsedOverride > 0 ? parsedOverride : undefined,
       milestones: cleanedMilestones.length > 0 ? cleanedMilestones : undefined,
+      notes: cleanedNotes.length > 0 ? cleanedNotes : undefined,
       manualCompleted: editingGoal?.manualCompleted,
     });
     onClose();
@@ -531,13 +561,78 @@ export const GoalFormModal: React.FC<GoalFormModalProps> = ({
                     key={ms.id}
                     className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[#F5F6F8] dark:bg-[#24262B]"
                   >
-                    <span className="text-xs text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                    <span className="text-xs text-[#1F2329] dark:text-[#F3F4F6] min-w-0 flex-1 break-words">
                       {ms.title}
                     </span>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleMoveMilestoneToNote(ms)}
+                        title="Pindahkan ke Catatan (tanpa centang)"
+                        aria-label={`Pindahkan tahapan "${ms.title}" ke catatan`}
+                        className="p-1 rounded text-[#6B7280] hover:text-amber-700 dark:hover:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/40 cursor-pointer"
+                      >
+                        <StickyNote className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMilestone(ms.id)}
+                        aria-label={`Hapus tahapan ${ms.title}`}
+                        className="p-1 rounded text-[#6B7280] hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Non-Milestone Notes / Reminders (Optional) */}
+          <div className="space-y-2">
+            <div>
+              <span className="flex items-center gap-1.5 text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
+                <StickyNote className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                <span>Catatan / Pengingat (Bukan Tahapan)</span>
+              </span>
+              <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
+                Tanpa kotak centang dan tidak memengaruhi persentase progres tujuan.
+              </p>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-end gap-2">
+              <textarea
+                rows={2}
+                value={newNoteText}
+                onChange={(e) => setNewNoteText(e.target.value)}
+                placeholder="Tulis pengingat, prinsip, atau alasan penting untuk tujuan ini..."
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFBFC] dark:bg-[#24262B] text-xs text-[#1F2329] dark:text-[#F3F4F6] placeholder:text-[#9CA3AF] focus:outline-none focus:ring-2 focus:ring-[#DE4C3A]/30 focus:border-[#DE4C3A] resize-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddNote}
+                disabled={!newNoteText.trim()}
+                className="inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl border border-amber-300/80 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-xs font-medium text-amber-900 dark:text-amber-200 hover:bg-amber-100/80 dark:hover:bg-amber-900/40 disabled:opacity-40 cursor-pointer min-h-[38px] shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah</span>
+              </button>
+            </div>
+
+            {notes.length > 0 && (
+              <div className="space-y-1.5">
+                {notes.map((note) => (
+                  <div
+                    key={note.id}
+                    className="flex items-start justify-between gap-2 px-3 py-2 rounded-lg border border-amber-200/80 dark:border-amber-800/50 bg-amber-50/60 dark:bg-amber-950/20"
+                  >
+                    <p className="text-xs text-[#1F2329] dark:text-[#F3F4F6] whitespace-pre-wrap break-words leading-relaxed min-w-0 flex-1">
+                      {note.text}
+                    </p>
                     <button
                       type="button"
-                      onClick={() => handleRemoveMilestone(ms.id)}
-                      aria-label={`Hapus tahapan ${ms.title}`}
+                      onClick={() => handleRemoveNote(note.id)}
+                      aria-label="Hapus catatan tujuan"
                       className="p-1 rounded text-[#6B7280] hover:text-red-600 cursor-pointer shrink-0"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

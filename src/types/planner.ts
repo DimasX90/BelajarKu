@@ -136,6 +136,12 @@ export interface GoalMilestone {
   completed: boolean;
 }
 
+export interface GoalNote {
+  id: string;
+  text: string;
+  createdAt?: string; // ISO string
+}
+
 export interface HabitGoalItem {
   id: string;
   title: string;
@@ -149,6 +155,7 @@ export interface HabitGoalItem {
   linkedHabitIds: string[];
   targetCheckIns?: number; // undefined = auto-calculated from linked habits' schedule
   milestones?: GoalMilestone[];
+  notes?: GoalNote[]; // Catatan / pengingat non-tahapan (tidak memengaruhi progres %)
   manualCompleted?: boolean;
   createdAt: string; // ISO string
 }

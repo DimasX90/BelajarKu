@@ -91,6 +91,9 @@ interface HabitsViewProps {
   onDeleteGoal: (goalId: string) => void;
   onToggleGoalCompleted: (goalId: string) => void;
   onToggleGoalMilestone: (goalId: string, milestoneId: string) => void;
+  onAddGoalNote?: (goalId: string, text: string) => void;
+  onDeleteGoalNote?: (goalId: string, noteId: string) => void;
+  onConvertMilestoneToNote?: (goalId: string, milestoneId: string) => void;
   onSaveRiskLog: (entry: HabitRiskLogEntry) => void;
   onUpdateRiskLog: (
     logId: string,
@@ -340,6 +343,9 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   onDeleteGoal,
   onToggleGoalCompleted,
   onToggleGoalMilestone,
+  onAddGoalNote,
+  onDeleteGoalNote,
+  onConvertMilestoneToNote,
   onSaveRiskLog,
   onUpdateRiskLog,
   onDeleteRiskLog,
@@ -709,6 +715,9 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           onDeleteGoal={onDeleteGoal}
           onToggleGoalCompleted={onToggleGoalCompleted}
           onToggleMilestone={onToggleGoalMilestone}
+          onAddGoalNote={onAddGoalNote}
+          onDeleteGoalNote={onDeleteGoalNote}
+          onConvertMilestoneToNote={onConvertMilestoneToNote}
           onToggleHabitToday={onToggleDate}
           onGoToHabits={() => setActiveSubTab('habits')}
           tempRiskBoostPct={activeBoostPct}

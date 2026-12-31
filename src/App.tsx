@@ -69,7 +69,11 @@ import { SmartScheduleModal } from './components/SmartScheduleModal';
 import { HabitsView } from './components/HabitsView';
 import { HabitFormModal } from './components/HabitFormModal';
 import { GoalFormModal } from './components/GoalFormModal';
-import { generateGoalId } from './utils/goalsLogic';
+import {
+  convertGoalMilestoneToNote,
+  createGoalNote,
+  generateGoalId,
+} from './utils/goalsLogic';
 import {
   getHabitRiskLogsKey,
   getTempRiskBoostKey,
@@ -1199,6 +1203,42 @@ export default function App() {
     }
   };
 
+  const handleAddGoalNote = (goalId: string, text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    setGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== goalId) return g;
+        return {
+          ...g,
+          notes: [...(g.notes || []), createGoalNote(trimmed)],
+        };
+      })
+    );
+    notify('Catatan Ditambahkan', 'Pengingat non-tahapan disimpan ke tujuan ini.', 'success');
+  };
+
+  const handleDeleteGoalNote = (goalId: string, noteId: string) => {
+    setGoals((prev) =>
+      prev.map((g) => {
+        if (g.id !== goalId || !g.notes) return g;
+        const next = g.notes.filter((n) => n.id !== noteId);
+        return { ...g, notes: next.length > 0 ? next : undefined };
+      })
+    );
+  };
+
+  const handleConvertMilestoneToNote = (goalId: string, milestoneId: string) => {
+    setGoals((prev) =>
+      prev.map((g) => (g.id === goalId ? convertGoalMilestoneToNote(g, milestoneId) : g))
+    );
+    notify(
+      'Dipindahkan ke Catatan',
+      'Tahapan tersebut sekarang menjadi catatan tanpa kotak centang.',
+      'success'
+    );
+  };
+
   // Notes handlers
   const handleCreateNote = (payload: {
     title: string;
@@ -1694,6 +1734,9 @@ export default function App() {
                   onDeleteGoal={handleDeleteGoal}
                   onToggleGoalCompleted={handleToggleGoalCompleted}
                   onToggleGoalMilestone={handleToggleGoalMilestone}
+                  onAddGoalNote={handleAddGoalNote}
+                  onDeleteGoalNote={handleDeleteGoalNote}
+                  onConvertMilestoneToNote={handleConvertMilestoneToNote}
                   onSaveRiskLog={handleSaveRiskLog}
                   onUpdateRiskLog={handleUpdateRiskLog}
                   onDeleteRiskLog={handleDeleteRiskLog}
