@@ -6,9 +6,11 @@ import {
   FileText,
   History,
   Image as ImageIcon,
+  Mic,
   Paperclip,
   Plus,
   Send,
+  Square,
   Trash2,
   Upload,
   X,
@@ -29,6 +31,13 @@ import {
   buildStudyAssistantSystemInstruction,
   type BelajarKuAIContextInput,
 } from '../utils/appContextForAI';
+import {
+  blobToBase64,
+  compressAudioBlobIfNeeded,
+  formatRecordingSeconds,
+  inferAudioMimeFromFile,
+  normalizeAudioMimeType,
+} from '../utils/riskAudioLogic';
 import { formatChatTimestamp } from '../utils/chatHistory';
 import { AssistantMarkdown } from './AssistantMarkdown';
 
@@ -102,9 +111,12 @@ function isTextFile(file: File): boolean {
 function isSupportedBinaryFile(file: File): boolean {
   if (file.type.startsWith('image/')) return true;
   if (file.type === 'application/pdf' || getFileExtension(file.name) === 'pdf') return true;
-  if (file.type.startsWith('audio/')) return true;
+  if (inferAudioMimeFromFile(file)) return true;
   return false;
 }
+
+const MAX_RECORDING_SECONDS = 180;
+const AUDIO_COMPRESS_TARGET_BYTES = 2_800_000;
 
 function readFileAsBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -300,6 +312,8 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
   const [previewAttachment, setPreviewAttachment] = useState<AttachmentPreviewState | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const contextPrefKey = `belajarku_ai_include_data_${appContext?.profile || 'pelajar'}`;
   const [includeAppData, setIncludeAppData] = useState<boolean>(() => {
     try {
@@ -335,6 +349,44 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const payloadCacheRef = useRef<Map<string, GeminiAttachmentPayload>>(new Map());
+  const audioPreviewUrlRef = useRef<Map<string, string>>(new Map());
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<number | null>(null);
+  const cancelRecordingFlagRef = useRef(false);
+  const recordingCountRef = useRef(0);
+  const pendingCountRef = useRef(0);
+  pendingCountRef.current = pendingAttachments.length;
+
+  const stopRecordingTracks = () => {
+    if (recordTimerRef.current !== null) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+  };
+
+  useEffect(() => {
+    const urlCache = audioPreviewUrlRef.current;
+    return () => {
+      cancelRecordingFlagRef.current = true;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+      stopRecordingTracks();
+      urlCache.forEach((url) => URL.revokeObjectURL(url));
+      urlCache.clear();
+    };
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -442,7 +494,8 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
 
         try {
           const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          const mimeType = resolveMimeType(file);
+          const inferredAudioMime = inferAudioMimeFromFile(file);
+          const mimeType = textMode ? resolveMimeType(file) : inferredAudioMime || resolveMimeType(file);
 
           if (textMode) {
             const textContent = await readFileAsText(file);
@@ -473,6 +526,28 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
                 name: file.name,
                 mimeType: prepared.mimeType,
                 data: prepared.base64Data,
+              },
+            });
+          } else if (mimeType.startsWith('audio/')) {
+            const preparedAudio = await compressAudioBlobIfNeeded(
+              file,
+              AUDIO_COMPRESS_TARGET_BYTES,
+              8000
+            );
+            const base64Data = await blobToBase64(preparedAudio.blob);
+            const previewUrl = URL.createObjectURL(preparedAudio.blob);
+            audioPreviewUrlRef.current.set(id, previewUrl);
+            added.push({
+              meta: {
+                id,
+                name: file.name,
+                mimeType: preparedAudio.mimeType,
+                size: preparedAudio.blob.size,
+              },
+              payload: {
+                name: file.name,
+                mimeType: preparedAudio.mimeType,
+                data: base64Data,
               },
             });
           } else {
@@ -661,6 +736,173 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
     }
   };
 
+  const startAudioRecording = async () => {
+    setFileError(null);
+    if (pendingCountRef.current >= MAX_FILES_PER_MESSAGE) {
+      setFileError(`Maksimal ${MAX_FILES_PER_MESSAGE} file/rekaman per pesan.`);
+      return;
+    }
+    if (
+      typeof window === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+      typeof MediaRecorder === 'undefined'
+    ) {
+      setFileError(
+        'Browser ini belum mendukung perekaman suara langsung. Gunakan tombol lampiran (klip) untuk mengunggah file audio.'
+      );
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+      cancelRecordingFlagRef.current = false;
+
+      const preferredTypes = [
+        'audio/webm;codecs=opus',
+        'audio/webm',
+        'audio/mp4',
+        'audio/ogg;codecs=opus',
+      ];
+      const supportedType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      let recorder: MediaRecorder;
+      try {
+        recorder = supportedType
+          ? new MediaRecorder(stream, { mimeType: supportedType, audioBitsPerSecond: 32_000 })
+          : new MediaRecorder(stream, { audioBitsPerSecond: 32_000 });
+      } catch {
+        recorder = supportedType
+          ? new MediaRecorder(stream, { mimeType: supportedType })
+          : new MediaRecorder(stream);
+      }
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const mime = recorder.mimeType || supportedType || 'audio/webm';
+        stopRecordingTracks();
+        setIsRecordingAudio(false);
+        setRecordingSeconds(0);
+        const chunks = audioChunksRef.current;
+        audioChunksRef.current = [];
+        if (cancelRecordingFlagRef.current || chunks.length === 0) {
+          return;
+        }
+        const safeMime = normalizeAudioMimeType(mime);
+        const ext = safeMime.includes('mp4')
+          ? 'm4a'
+          : safeMime.includes('ogg')
+          ? 'ogg'
+          : 'webm';
+        const rawBlob = new Blob(chunks, { type: safeMime });
+        if (rawBlob.size === 0) return;
+
+        recordingCountRef.current += 1;
+        const fileName = `Rekaman-Suara-${recordingCountRef.current}.${ext}`;
+        const id = `att-voice-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+        setIsPreparingFiles(true);
+        void (async () => {
+          try {
+            const prepared = await compressAudioBlobIfNeeded(
+              rawBlob,
+              AUDIO_COMPRESS_TARGET_BYTES,
+              8000
+            );
+            const base64Data = await blobToBase64(prepared.blob);
+            const previewUrl = URL.createObjectURL(prepared.blob);
+            audioPreviewUrlRef.current.set(id, previewUrl);
+            setPendingAttachments((prev) => {
+              if (prev.length >= MAX_FILES_PER_MESSAGE) {
+                URL.revokeObjectURL(previewUrl);
+                audioPreviewUrlRef.current.delete(id);
+                return prev;
+              }
+              return [
+                ...prev,
+                {
+                  meta: {
+                    id,
+                    name: fileName,
+                    mimeType: prepared.mimeType,
+                    size: prepared.blob.size,
+                  },
+                  payload: {
+                    name: fileName,
+                    mimeType: prepared.mimeType,
+                    data: base64Data,
+                  },
+                },
+              ];
+            });
+          } catch {
+            setFileError('Gagal memproses rekaman suara. Coba rekam ulang.');
+          } finally {
+            setIsPreparingFiles(false);
+          }
+        })();
+      };
+
+      recorder.onerror = () => {
+        stopRecordingTracks();
+        setIsRecordingAudio(false);
+        setRecordingSeconds(0);
+        setFileError('Perekaman terhenti karena gangguan mikrofon. Coba lagi.');
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingAudio(true);
+      setRecordingSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordingSeconds((prev) => {
+          const next = prev + 1;
+          if (next >= MAX_RECORDING_SECONDS) {
+            cancelRecordingFlagRef.current = false;
+            if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+              mediaRecorderRef.current.stop();
+            }
+          }
+          return next;
+        });
+      }, 1000);
+    } catch {
+      stopRecordingTracks();
+      setIsRecordingAudio(false);
+      setFileError(
+        'Izin mikrofon ditolak atau tidak tersedia. Izinkan mikrofon di browser atau unggah file audio lewat tombol klip.'
+      );
+    }
+  };
+
+  const stopAudioRecording = () => {
+    cancelRecordingFlagRef.current = false;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopRecordingTracks();
+      setIsRecordingAudio(false);
+      setRecordingSeconds(0);
+    }
+  };
+
+  const cancelAudioRecording = () => {
+    cancelRecordingFlagRef.current = true;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopRecordingTracks();
+      setIsRecordingAudio(false);
+      setRecordingSeconds(0);
+    }
+  };
+
   const renderAttachmentBadge = (
     att: ChatAttachment,
     variant: 'user' | 'pending',
@@ -670,9 +912,45 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
     }
   ) => {
     const isImage = att.mimeType.startsWith('image/');
+    const isAudio = att.mimeType.startsWith('audio/');
     const isCodeOrText = TEXT_EXTENSIONS.has(getFileExtension(att.name)) || att.mimeType.startsWith('text/');
+    const audioPreviewUrl = isAudio ? audioPreviewUrlRef.current.get(att.id) : undefined;
 
     if (variant === 'pending') {
+      if (isAudio) {
+        return (
+          <div
+            key={att.id}
+            className="w-full sm:w-auto sm:min-w-[260px] max-w-full rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] p-2 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Mic className="w-3.5 h-3.5 text-[#DE4C3A] shrink-0" />
+                <span className="text-xs font-medium text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                  {att.name}
+                </span>
+                <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums shrink-0">
+                  ({formatFileSize(att.size)})
+                </span>
+              </div>
+              {options?.onRemove && (
+                <button
+                  type="button"
+                  onClick={options.onRemove}
+                  aria-label={`Hapus audio ${att.name}`}
+                  className="p-1 rounded-lg text-[#6B7280] hover:text-[#DE4C3A] hover:bg-white dark:hover:bg-[#1E1F22] cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+            {audioPreviewUrl && (
+              <audio controls src={audioPreviewUrl} className="w-full h-8" />
+            )}
+          </div>
+        );
+      }
+
       return (
         <div
           key={att.id}
@@ -713,6 +991,30 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
             >
               <X className="w-3.5 h-3.5" />
             </button>
+          )}
+        </div>
+      );
+    }
+
+    if (isAudio) {
+      return (
+        <div
+          key={att.id}
+          className="w-full min-w-[210px] rounded-xl bg-black/15 px-2.5 py-2 text-left text-white space-y-1.5"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <Mic className="w-3.5 h-3.5 shrink-0 text-white/90" />
+            <p className="text-xs font-medium truncate flex-1">{att.name}</p>
+            <span className="text-[10px] text-white/75 tabular-nums shrink-0">
+              {formatFileSize(att.size)}
+            </span>
+          </div>
+          {audioPreviewUrl ? (
+            <audio controls src={audioPreviewUrl} className="w-full h-8" />
+          ) : (
+            <p className="text-[10px] text-white/75">
+              Pesan suara tersimpan (putar ulang tersedia di sesi saat rekaman dibuat)
+            </p>
           )}
         </div>
       );
@@ -1027,55 +1329,95 @@ export const StudyAssistantView: React.FC<StudyAssistantViewProps> = ({
           </div>
         )}
 
-        <div className="flex items-end gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            multiple
-            accept="image/*,.pdf,audio/*,.txt,.md,.markdown,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.sql,.xml,.yaml,.yml"
-            onChange={handleFileInputChange}
-            className="hidden"
-          />
+        {isRecordingAudio ? (
+          <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-rose-200 dark:border-rose-800/60 bg-rose-50 dark:bg-rose-950/30 px-3 py-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-rose-700 dark:text-rose-300 tabular-nums">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-600 animate-pulse shrink-0" />
+              <span>Merekam… {formatRecordingSeconds(recordingSeconds)}</span>
+              <span className="text-[10px] font-normal text-rose-600/80 dark:text-rose-300/75">
+                (maks. 03:00)
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={cancelAudioRecording}
+                className="px-2.5 py-1.5 rounded-lg border border-rose-200 dark:border-rose-800/60 bg-white dark:bg-[#1E1F22] text-xs font-medium text-[#4B5563] dark:text-[#D1D5DB] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={stopAudioRecording}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-xs font-semibold cursor-pointer hover:bg-[#c84231]"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>Selesai Rekam</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-end gap-1.5 sm:gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept="image/*,.pdf,audio/*,.mp3,.wav,.m4a,.mp4,.aac,.ogg,.opus,.webm,.flac,.3gp,.amr,.txt,.md,.markdown,.csv,.json,.py,.js,.jsx,.ts,.tsx,.html,.css,.sql,.xml,.yaml,.yml"
+              onChange={handleFileInputChange}
+              className="hidden"
+            />
 
-          <button
-            type="button"
-            disabled={isLoading}
-            onClick={() => fileInputRef.current?.click()}
-            aria-label="Unggah file untuk dianalisa AI"
-            title="Unggah gambar, PDF, atau dokumen (maks 10 MB)"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] text-[#4B5563] dark:text-[#D1D5DB] hover:text-[#DE4C3A] hover:border-[#DE4C3A]/40 hover:bg-[#FFF5F3] dark:hover:bg-[#2F1D1B] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
-          >
-            <Paperclip className="w-4 h-4" />
-          </button>
+            <button
+              type="button"
+              disabled={isLoading}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label="Unggah file atau audio untuk dianalisa AI"
+              title="Unggah gambar, audio, PDF, atau dokumen (maks 10 MB)"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] text-[#4B5563] dark:text-[#D1D5DB] hover:text-[#DE4C3A] hover:border-[#DE4C3A]/40 hover:bg-[#FFF5F3] dark:hover:bg-[#2F1D1B] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
 
-          <label htmlFor="assistant-chat-input" className="sr-only">
-            Pesan untuk Asisten AI
-          </label>
-          <textarea
-            ref={textareaRef}
-            id="assistant-chat-input"
-            rows={1}
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            placeholder={
-              pendingAttachments.length > 0
-                ? 'Tambah instruksi (opsional)...'
-                : 'Tulis pesan atau unggah file...'
-            }
-            className="flex-1 resize-none bg-transparent px-2 py-2 text-sm text-[#1F2329] dark:text-[#F3F4F6] placeholder-[#9CA3AF] focus:outline-none min-h-[40px] max-h-32 leading-snug"
-          />
+            <button
+              type="button"
+              disabled={isLoading || pendingAttachments.length >= MAX_FILES_PER_MESSAGE}
+              onClick={() => void startAudioRecording()}
+              aria-label="Rekam pesan suara untuk dikirim ke Asisten AI"
+              title="Rekam suara (maks. 3 menit)"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl border border-[#E5E7EB] dark:border-[#34363C] bg-[#F9FAFB] dark:bg-[#24262B] text-[#4B5563] dark:text-[#D1D5DB] hover:text-[#DE4C3A] hover:border-[#DE4C3A]/40 hover:bg-[#FFF5F3] dark:hover:bg-[#2F1D1B] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            >
+              <Mic className="w-4 h-4" />
+            </button>
 
-          <button
-            type="submit"
-            disabled={isLoading || (!input.trim() && pendingAttachments.length === 0)}
-            aria-label="Kirim pesan"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#DE4C3A] text-white hover:bg-[#C93F2E] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-        </div>
+            <label htmlFor="assistant-chat-input" className="sr-only">
+              Pesan untuk Asisten AI
+            </label>
+            <textarea
+              ref={textareaRef}
+              id="assistant-chat-input"
+              rows={1}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              placeholder={
+                pendingAttachments.length > 0
+                  ? 'Tambah instruksi (opsional)...'
+                  : 'Tulis pesan, rekam suara, atau unggah file...'
+              }
+              className="flex-1 resize-none bg-transparent px-2 py-2 text-sm text-[#1F2329] dark:text-[#F3F4F6] placeholder-[#9CA3AF] focus:outline-none min-h-[40px] max-h-32 leading-snug"
+            />
+
+            <button
+              type="submit"
+              disabled={isLoading || (!input.trim() && pendingAttachments.length === 0)}
+              aria-label="Kirim pesan"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-xl bg-[#DE4C3A] text-white hover:bg-[#C93F2E] disabled:opacity-40 transition-colors cursor-pointer shrink-0"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </form>
 
       {/* Attachment Lightbox / Preview Modal (similar to AI Studio chat) */}

@@ -60,7 +60,7 @@ export const BELAJARKU_FEATURES_GUIDE = `Peta fitur & istilah resmi aplikasi **B
      - **Riwayat Snapshot** evaluasi risiko (bisa diedit ulang penuh termasuk M, A, P, t, Cegah/Bangun, serta ekspor CSV) dan **Menu Rumus & Skala** (popup 3 tab: Risiko, Kebiasaan, Panduan %).
 3. **Catatan** (tab Catatan): catatan Markdown + rumus LaTeX, 4 template (Bab, Pelajaran, Referensi, Kosong), tag, lampiran media, sinkronisasi Google Docs opsional.
 4. **Fokus / Pomodoro** (tab Fokus): timer adaptif/manual yang terhubung ke Tugas, Kebiasaan, atau Fokus Bebas, alarm latar belakang & opsi jaga layar menyala.
-5. **Asisten** (tab Asisten): chat AI multi-sesi, lampiran gambar/PDF/audio/teks/kode, dan kemampuan membaca data progres tersimpan pengguna (bila toggle "Sertakan data BelajarKu" aktif).
+5. **Asisten** (tab Asisten): chat AI multi-sesi, rekam/kirim suara langsung, lampiran gambar/PDF/audio/teks/kode, dan kemampuan membaca data progres tersimpan pengguna (bila toggle "Baca data BelajarKu" aktif).
 6. **Setelan** (tab Setelan): 2 profil lokal terpisah (**Pelajar** & **Tamu**), kunci PIN, tema terang/gelap, model AI, ekspor/impor cadangan.`;
 
 function formatShortDate(isoOrDateKey?: string): string {
@@ -91,7 +91,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
   const lines: string[] = [];
   lines.push(`=== DATA TERSIMPAN PENGGUNA (Profil aktif: ${profileLabel}, Tanggal: ${todayKey}) ===`);
 
-  // 1. Tugas & Blok Fokus
   const tasks = Array.isArray(input.tasks) ? input.tasks : [];
   const activeTasks = tasks.filter((t) => !t.completed);
   const completedTasks = tasks.filter((t) => t.completed);
@@ -135,7 +134,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     );
   }
 
-  // 2. Kebiasaan
   const habits = Array.isArray(input.habits) ? input.habits : [];
   let doneTodayCount = 0;
   for (const h of habits) {
@@ -166,7 +164,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     lines.push('- Belum ada kebiasaan tersimpan.');
   }
 
-  // 3. Tujuan
   const goals = Array.isArray(input.goals) ? input.goals : [];
   lines.push(`\n[Tujuan] Total: ${goals.length}`);
   if (goals.length > 0) {
@@ -184,7 +181,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     lines.push('- Belum ada tujuan tersimpan.');
   }
 
-  // 4. Risiko (FMEA + Kebiasaan + Psikologi)
   const riskLogs = Array.isArray(input.riskLogs) ? input.riskLogs : [];
   const sortedLogs = [...riskLogs].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const todayTempEvents = (Array.isArray(input.tempRiskEvents) ? input.tempRiskEvents : []).filter(
@@ -195,7 +191,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     `\n[Evaluasi & Riwayat Risiko] Total snapshot tersimpan: ${sortedLogs.length} | Kejadian sementara hari ini: ${todayTempEvents.length}`
   );
   if (sortedLogs.length > 0) {
-    // Compare latest vs previous for the same source (habit/goal) when available
     const bySource = new Map<string, HabitRiskLogEntry[]>();
     for (const entry of sortedLogs) {
       const key = entry.goalId ? `goal:${entry.goalId}` : `habit:${entry.habitId || entry.habitName}`;
@@ -293,7 +288,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     }
   }
 
-  // 5. Catatan
   const notes = Array.isArray(input.notes) ? input.notes : [];
   lines.push(`\n[Catatan] Total: ${notes.length}`);
   if (notes.length > 0) {
@@ -308,7 +302,6 @@ export function buildBelajarKuProgressSummary(input: BelajarKuAIContextInput): s
     lines.push('- Belum ada catatan tersimpan.');
   }
 
-  // 6. Pomodoro
   if (input.pomodoro) {
     const mm = String(Math.floor(Math.max(0, input.pomodoro.secondsLeft) / 60)).padStart(2, '0');
     const ss = String(Math.max(0, input.pomodoro.secondsLeft) % 60).padStart(2, '0');
@@ -329,7 +322,7 @@ export function buildStudyAssistantSystemInstruction(
 ): string {
   const core = `Anda adalah **Asisten Belajar AI** di dalam aplikasi **BelajarKu** — ramah, santai, jujur, dan membantu dalam Bahasa Indonesia.
 - Jika pengguna hanya menyapa atau bertanya hal ringan, balas singkat dan akrab.
-- Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, audio, dokumen teks, atau kode), analisa isinya dengan cermat lalu jelaskan runtut dan mudah dipahami pelajar.
+- Jika pengguna meminta penjelasan materi, rangkuman, bantuan tugas, atau melampirkan file (gambar soal, catatan, PDF, rekaman suara/audio, dokumen teks, atau kode), dengarkan/analisa isinya dengan cermat lalu jelaskan runtut dan mudah dipahami pelajar.
 - Jika pengguna bertanya tentang fitur, menu, rumus, atau cara kerja aplikasi BelajarKu (seperti menu Tugas, Blok Fokus, Kebiasaan, Tujuan, Risiko, RPN, AP, Rumus Kebiasaan Fogg, Kurva Otomatisasi Lally, psikologi perilaku, Catatan, Fokus/Pomodoro, atau Setelan), JANGAN pernah mengatakan pengguna salah kirim pertanyaan — jawab dengan jelas berdasarkan peta fitur BelajarKu di bawah.
 - Untuk catatan psikologi perilaku, selalu bersikap **edukatif dan non-klinis** (bukan diagnosis medis).
 - Gunakan format Markdown yang rapi (beri spasi sebelum/sesudah **tebal**) dan tulis rumus/variabel berindeks dalam LaTeX ($...$ atau $$...$$).
@@ -350,7 +343,7 @@ ${progressSummary.trim()}`;
 
   return `${core}
 
-Saat ini opsi **"Sertakan data BelajarKu"** sedang dimatikan pengguna demi privasi, jadi kamu tidak menerima isi data tersimpan pengguna. Jika pengguna menanyakan progres pribadinya (seperti perkembangan tugas, kebiasaan, tujuan, atau risiko), jelaskan fitur terkait secara umum dan ingatkan dengan ramah untuk mengaktifkan tombol **"Baca data BelajarKu"** di atas kotak ketik agar kamu bisa menganalisa progres aslinya.`;
+Saat ini opsi **"Baca data BelajarKu"** sedang dimatikan pengguna demi privasi, jadi kamu tidak menerima isi data tersimpan pengguna. Jika pengguna menanyakan progres pribadinya (seperti perkembangan tugas, kebiasaan, tujuan, atau risiko), jelaskan fitur terkait secara umum dan ingatkan dengan ramah untuk mengaktifkan tombol **"Baca data BelajarKu"** di atas kotak ketik agar kamu bisa menganalisa progres aslinya.`;
 }
 
 export function buildLocalBelajarKuInsightReply(
