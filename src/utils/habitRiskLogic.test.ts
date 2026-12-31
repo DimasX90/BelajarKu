@@ -18,16 +18,21 @@ import {
   computeHabitPeriodCounts,
   computeHabitRiskSummary,
   derivePsychologyInsights,
+  filterRiskLogsForSource,
+  filterTempEventsForSource,
   formatBoostDurationID,
   formatRemainingCountdownID,
+  getActiveRiskSourceKey,
   getHabitRiskLogsKey,
   getNextTreeStageTarget,
   getRiskCategory,
+  getRiskSourceKey,
   getRpnCategory,
   getTempRiskBoostKey,
   getTempRiskEventsKey,
   getTemporaryRiskBoostStatus,
   getTopReasons,
+  groupRiskLogsBySource,
   mapProbabilityToOccurrence,
   recalculateRiskLogEntry,
   shouldAutoEnableLaplace,
@@ -652,6 +657,149 @@ test('Fogg behavior score, Lally automaticity curve, and psychology insights beh
   assert.equal(editedLog.foggScore, 22);
   assert.equal(editedLog.habitDays, 52);
   assert.ok(editedLog.automaticityPct !== undefined && editedLog.automaticityPct >= 90 && editedLog.automaticityPct <= 91);
+});
+
+test('per-source risk log grouping and filtering keep Tujuan 1 and Tujuan 2 strictly separate', () => {
+  const baseLog = (
+    overrides: Partial<HabitRiskLogEntry> & Pick<HabitRiskLogEntry, 'id' | 'habitId' | 'habitName' | 'date'>
+  ): HabitRiskLogEntry => ({
+    periodDays: 7,
+    k: 0,
+    n: 0,
+    useLaplace: false,
+    m: 1,
+    impactD: 5,
+    pBase: 0.5,
+    pLaplace: 0.5,
+    pUsed: 0.5,
+    pRepeat: 0.5,
+    riskScore: 1.75,
+    category: 'Sedang',
+    ...overrides,
+  });
+
+  const logs: HabitRiskLogEntry[] = [
+    baseLog({
+      id: 'l-g2-1',
+      habitId: 'goal:g2',
+      habitName: 'Pengendalian diri di sekolah',
+      goalId: 'g2',
+      goalTitle: 'Pengendalian diri di sekolah',
+      date: '2026-12-31T04:26:00.000Z',
+      rpn: 504,
+      actionPriority: 'H',
+      failureReason: 'isolasi sosial, manipulasi psikologis',
+    }),
+    baseLog({
+      id: 'l-g1-2',
+      habitId: 'goal:g1',
+      habitName: 'Kendaraan bermotor',
+      goalId: 'g1',
+      goalTitle: 'Kendaraan bermotor',
+      date: '2026-12-31T03:56:00.000Z',
+      rpn: 175,
+      actionPriority: 'M',
+      failureReason: 'orang-orang jahil',
+      successReason: 'ditemani teman',
+    }),
+    baseLog({
+      id: 'l-g1-1',
+      habitId: 'goal:g1',
+      habitName: 'Kendaraan bermotor',
+      goalId: 'g1',
+      goalTitle: 'Kendaraan bermotor',
+      date: '2026-12-26T16:40:00.000Z',
+      rpn: 168,
+      actionPriority: 'M',
+    }),
+    baseLog({
+      id: 'l-h1-1',
+      habitId: 'h1',
+      habitName: 'Membaca',
+      date: '2026-12-25T10:00:00.000Z',
+      rpn: 90,
+      actionPriority: 'L',
+      failureReason: 'mengantuk',
+    }),
+  ];
+
+  assert.equal(getActiveRiskSourceKey('goal', 'g1'), 'goal:g1');
+  assert.equal(getActiveRiskSourceKey('habit', 'h1'), 'habit:h1');
+  assert.equal(getRiskSourceKey(logs[0]), 'goal:g2');
+  assert.equal(getRiskSourceKey(logs[1]), 'goal:g1');
+  assert.equal(getRiskSourceKey(logs[3]), 'habit:h1');
+
+  const g1Only = filterRiskLogsForSource(logs, 'goal', 'g1');
+  assert.deepEqual(g1Only.map((l) => l.id), ['l-g1-2', 'l-g1-1']);
+  const g2Only = filterRiskLogsForSource(logs, 'goal', 'g2');
+  assert.deepEqual(g2Only.map((l) => l.id), ['l-g2-1']);
+  const h1Only = filterRiskLogsForSource(logs, 'habit', 'h1');
+  assert.deepEqual(h1Only.map((l) => l.id), ['l-h1-1']);
+
+  const groups = groupRiskLogsBySource(logs);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].key, 'goal:g2');
+  assert.deepEqual(groups[0].logs.map((l) => l.id), ['l-g2-1']);
+  assert.deepEqual(groups[0].topFailureReasons.map((r) => r.label), ['isolasi sosial', 'manipulasi psikologis']);
+  assert.deepEqual(groups[0].topSuccessReasons, []);
+
+  assert.equal(groups[1].key, 'goal:g1');
+  assert.deepEqual(groups[1].trendLogs.map((l) => l.rpn), [168, 175]);
+  assert.deepEqual(groups[1].topFailureReasons.map((r) => r.label), ['orang-orang jahil']);
+  assert.deepEqual(groups[1].topSuccessReasons.map((r) => r.label), ['ditemani teman']);
+
+  assert.equal(groups[2].key, 'habit:h1');
+  assert.equal(groups[2].kind, 'habit');
+
+  const tempEvents = [
+    {
+      id: 't1',
+      dateKey: '2026-12-31',
+      label: 'Di jalan',
+      increasePct: 40,
+      durationMinutes: 20,
+      sourceId: 'g1',
+      createdAt: '2026-12-31T01:00:00.000Z',
+    },
+    {
+      id: 't2',
+      dateKey: '2026-12-31',
+      label: 'Di kelas',
+      increasePct: 50,
+      durationMinutes: 30,
+      sourceId: 'goal:g2',
+      createdAt: '2026-12-31T02:00:00.000Z',
+    },
+    {
+      id: 't3',
+      dateKey: '2026-12-31',
+      label: 'Legacy tanpa sourceId',
+      increasePct: 20,
+      durationMinutes: 10,
+      createdAt: '2026-12-31T03:00:00.000Z',
+    },
+    {
+      id: 't4',
+      dateKey: '2026-12-31',
+      label: 'Kebiasaan g1',
+      increasePct: 10,
+      durationMinutes: 10,
+      sourceId: 'habit:g1',
+      createdAt: '2026-12-31T04:00:00.000Z',
+    },
+  ];
+  assert.deepEqual(
+    filterTempEventsForSource(tempEvents, '2026-12-31', 'goal', 'g1').map((e) => e.id),
+    ['t1', 't3']
+  );
+  assert.deepEqual(
+    filterTempEventsForSource(tempEvents, '2026-12-31', 'goal', 'g2').map((e) => e.id),
+    ['t2', 't3']
+  );
+  assert.deepEqual(
+    filterTempEventsForSource(tempEvents, '2026-12-31', 'habit', 'g1').map((e) => e.id),
+    ['t1', 't3', 't4']
+  );
 });
 
 

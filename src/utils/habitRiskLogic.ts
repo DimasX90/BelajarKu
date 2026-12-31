@@ -1329,5 +1329,104 @@ export function derivePsychologyInsights(input: {
     .map((c) => c.item);
 }
 
+export function getActiveRiskSourceKey(
+  sourceMode: 'habit' | 'goal',
+  sourceId?: string
+): string {
+  const cleanId = (sourceId || '').trim();
+  if (!cleanId) return '';
+  return `${sourceMode}:${cleanId}`;
+}
 
+export function getRiskSourceKey(
+  entry: Pick<HabitRiskLogEntry, 'habitId' | 'goalId'>
+): string {
+  if (entry.habitId.startsWith('goal:')) {
+    return entry.habitId;
+  }
+  if (entry.goalId && entry.goalId.trim()) {
+    return `goal:${entry.goalId.trim()}`;
+  }
+  return `habit:${entry.habitId}`;
+}
 
+export interface RiskLogGroup {
+  key: string;
+  kind: 'goal' | 'habit';
+  sourceId: string;
+  title: string;
+  logs: HabitRiskLogEntry[];
+  trendLogs: HabitRiskLogEntry[];
+  topFailureReasons: { label: string; count: number }[];
+  topSuccessReasons: { label: string; count: number }[];
+}
+
+export function groupRiskLogsBySource(logs: HabitRiskLogEntry[]): RiskLogGroup[] {
+  const map = new Map<
+    string,
+    {
+      key: string;
+      kind: 'goal' | 'habit';
+      sourceId: string;
+      title: string;
+      logs: HabitRiskLogEntry[];
+    }
+  >();
+
+  for (const log of logs) {
+    const key = getRiskSourceKey(log);
+    const kind: 'goal' | 'habit' = key.startsWith('goal:') ? 'goal' : 'habit';
+    const sourceId = key.slice(kind.length + 1);
+    const title =
+      kind === 'goal'
+        ? (log.goalTitle || log.habitName || 'Tujuan').trim()
+        : (log.habitName || 'Kebiasaan').trim();
+    const existing = map.get(key);
+    if (existing) {
+      existing.logs.push(log);
+    } else {
+      map.set(key, { key, kind, sourceId, title, logs: [log] });
+    }
+  }
+
+  return Array.from(map.values()).map((group) => ({
+    ...group,
+    trendLogs: [...group.logs].reverse().slice(-10),
+    topFailureReasons: getTopReasons(group.logs, 'failureReason', 3),
+    topSuccessReasons: getTopReasons(group.logs, 'successReason', 3),
+  }));
+}
+
+export function filterTempEventsForSource(
+  events: TemporaryRiskEvent[],
+  dateKey: string,
+  sourceMode: 'habit' | 'goal',
+  sourceId?: string
+): TemporaryRiskEvent[] {
+  const cleanId = (sourceId || '').trim();
+  return events.filter((e) => {
+    if (e.dateKey !== dateKey) return false;
+    // Keep legacy events created before per-source tagging visible
+    if (!e.sourceId) return true;
+    if (!cleanId) return false;
+    if (sourceMode === 'goal') {
+      return e.sourceId === cleanId || e.sourceId === `goal:${cleanId}`;
+    }
+    return e.sourceId === cleanId || e.sourceId === `habit:${cleanId}`;
+  });
+}
+
+export function filterRiskLogsForSource(
+  logs: HabitRiskLogEntry[],
+  sourceMode: 'habit' | 'goal',
+  sourceId?: string
+): HabitRiskLogEntry[] {
+  const cleanId = (sourceId || '').trim();
+  if (!cleanId) return [];
+  if (sourceMode === 'goal') {
+    return logs.filter(
+      (l) => l.goalId === cleanId || l.habitId === `goal:${cleanId}`
+    );
+  }
+  return logs.filter((l) => l.habitId === cleanId);
+}

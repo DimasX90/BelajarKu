@@ -119,6 +119,7 @@ interface HabitsViewProps {
     >
   ) => void;
   onDeleteRiskLog: (logId: string) => void;
+  onDeleteRiskLogsByIds?: (logIds: string[], scopeLabel?: string) => void;
   onClearAllRiskLogs: () => void;
   tempRiskBoost?: TemporaryRiskBoost | null;
   onActivateTempRiskBoost?: (boost: TemporaryRiskBoost) => void;
@@ -342,6 +343,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
   onSaveRiskLog,
   onUpdateRiskLog,
   onDeleteRiskLog,
+  onDeleteRiskLogsByIds,
   onClearAllRiskLogs,
   tempRiskBoost = null,
   onActivateTempRiskBoost,
@@ -735,6 +737,7 @@ export const HabitsView: React.FC<HabitsViewProps> = ({
           onSaveLog={onSaveRiskLog}
           onUpdateLog={onUpdateRiskLog}
           onDeleteLog={onDeleteRiskLog}
+          onDeleteLogsByIds={onDeleteRiskLogsByIds}
           onClearAllLogs={onClearAllRiskLogs}
           onGoToHabits={() => setActiveSubTab('habits')}
           onGoToGoals={() => setActiveSubTab('goals')}

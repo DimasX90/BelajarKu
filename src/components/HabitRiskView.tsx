@@ -41,12 +41,16 @@ import {
   calculateHabitAutomaticity,
   computeCombinedFMEAWithTempEvents,
   derivePsychologyInsights,
+  filterRiskLogsForSource,
+  filterTempEventsForSource,
   formatBoostDurationID,
+  getActiveRiskSourceKey,
   getDetectionLabelID,
   getOccurrenceLabelID,
   getSeverityLabelID,
   getTemporaryRiskBoostStatus,
   getTopReasons,
+  groupRiskLogsBySource,
   type HabitBehaviorLens,
 } from '../utils/habitRiskLogic';
 import { calculateGoalProgress } from '../utils/goalsLogic';
@@ -110,6 +114,7 @@ interface HabitRiskViewProps {
     >
   ) => void;
   onDeleteLog: (logId: string) => void;
+  onDeleteLogsByIds?: (logIds: string[], scopeLabel?: string) => void;
   onClearAllLogs: () => void;
   onGoToHabits: () => void;
   onGoToGoals: () => void;
@@ -254,6 +259,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   onSaveLog,
   onUpdateLog,
   onDeleteLog,
+  onDeleteLogsByIds,
   onClearAllLogs,
   onGoToHabits,
   onGoToGoals,
@@ -300,10 +306,14 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
   const [tempWindowMin, setTempWindowMin] = useState<60 | 720 | 1440>(1440);
   const [justSavedEventMsg, setJustSavedEventMsg] = useState<string | null>(null);
 
-  // Snapshot save form
+  // Snapshot save form (isolated drafts per Tujuan / Kebiasaan)
   const [snapshotLabel, setSnapshotLabel] = useState('');
   const [failureReason, setFailureReason] = useState('');
   const [successReason, setSuccessReason] = useState('');
+  const draftsBySourceRef = useRef<
+    Record<string, { label: string; failureReason: string; successReason: string }>
+  >({});
+  const prevSourceKeyRef = useRef<string>('');
 
   // Educational formula guide modal
   const [showFormulaInfo, setShowFormulaInfo] = useState(false);
@@ -350,8 +360,8 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     Array<{ id: string; name: string; blob: Blob; mimeType: string; previewUrl: string }>
   >([]);
 
-  // Logs filter & inline edit (pure S, O, D)
-  const [logScope, setLogScope] = useState<'selected' | 'all'>('all');
+  // Logs filter & inline edit (pure S, O, D) — default to selected Tujuan/Kebiasaan so entries stay isolated
+  const [logScope, setLogScope] = useState<'selected' | 'all'>('selected');
   const [editingLogId, setEditingLogId] = useState<string | null>(null);
   const [editLabel, setEditLabel] = useState('');
   const [editS, setEditS] = useState('7');
@@ -527,9 +537,39 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     [fmeaS, previewBoostORaw, fmeaD]
   );
 
+  const activeSourceId = sourceMode === 'goal' ? selectedGoal?.id : selectedHabit?.id;
+  const activeSourceKey = getActiveRiskSourceKey(sourceMode, activeSourceId);
+  const activeSourceName =
+    sourceMode === 'goal'
+      ? selectedGoal?.title || 'Tujuan'
+      : selectedHabit?.name || 'Kebiasaan';
+
+  // Preserve & isolate text drafts when switching between Tujuan 1, Tujuan 2, or Kebiasaan
+  useEffect(() => {
+    const prevKey = prevSourceKeyRef.current;
+    if (prevKey === activeSourceKey) return;
+    if (prevKey) {
+      draftsBySourceRef.current[prevKey] = {
+        label: snapshotLabel,
+        failureReason,
+        successReason,
+      };
+    }
+    const nextDraft = draftsBySourceRef.current[activeSourceKey];
+    setSnapshotLabel(nextDraft?.label ?? '');
+    setFailureReason(nextDraft?.failureReason ?? '');
+    setSuccessReason(nextDraft?.successReason ?? '');
+    setConfirmClearAll(false);
+    setAudioAnalysis(null);
+    setAudioAppliedMsg(null);
+    setAudioError(null);
+    prevSourceKeyRef.current = activeSourceKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSourceKey]);
+
   const todayTempEvents = useMemo(
-    () => tempRiskEvents.filter((e) => e.dateKey === todayKey),
-    [tempRiskEvents, todayKey]
+    () => filterTempEventsForSource(tempRiskEvents, todayKey, sourceMode, activeSourceId),
+    [tempRiskEvents, todayKey, sourceMode, activeSourceId]
   );
 
   const combinedFmea = useMemo(
@@ -623,12 +663,6 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     ]
   );
 
-  const activeSourceId = sourceMode === 'goal' ? selectedGoal?.id : selectedHabit?.id;
-  const activeSourceName =
-    sourceMode === 'goal'
-      ? selectedGoal?.title || 'Tujuan'
-      : selectedHabit?.name || 'Kebiasaan';
-
   const buildCurrentBoostEvent = (): TemporaryRiskEvent => {
     const label =
       boostPresetLabel === 'Kustom'
@@ -640,7 +674,7 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
       label,
       increasePct: boostIncreasePct,
       durationMinutes: resolvedBoostDurationMin,
-      sourceId: activeSourceId,
+      sourceId: activeSourceKey || undefined,
       sourceName: activeSourceName,
       createdAt: new Date().toISOString(),
     };
@@ -682,18 +716,12 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
 
   const visibleLogs = useMemo(() => {
     if (logScope === 'selected') {
-      if (sourceMode === 'goal' && selectedGoal) {
-        return riskLogs.filter(
-          (l) =>
-            l.goalId === selectedGoal.id || l.habitId === `goal:${selectedGoal.id}`
-        );
-      }
-      if (selectedHabit) {
-        return riskLogs.filter((l) => l.habitId === selectedHabit.id);
-      }
+      return filterRiskLogsForSource(riskLogs, sourceMode, activeSourceId);
     }
     return riskLogs;
-  }, [riskLogs, logScope, sourceMode, selectedGoal, selectedHabit]);
+  }, [riskLogs, logScope, sourceMode, activeSourceId]);
+
+  const logGroups = useMemo(() => groupRiskLogsBySource(riskLogs), [riskLogs]);
 
   const trendLogs = useMemo(() => [...visibleLogs].reverse().slice(-10), [visibleLogs]);
   const topFailureReasons = useMemo(
@@ -777,6 +805,9 @@ export const HabitRiskView: React.FC<HabitRiskViewProps> = ({
     setSnapshotLabel('');
     setFailureReason('');
     setSuccessReason('');
+    if (activeSourceKey) {
+      delete draftsBySourceRef.current[activeSourceKey];
+    }
   };
 
   const startEditLog = (log: HabitRiskLogEntry) => {
@@ -1313,7 +1344,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
   };
 
   const handleExportCSV = () => {
-    if (riskLogs.length === 0) return;
+    if (visibleLogs.length === 0) return;
     const header = [
       'Tanggal',
       'Sumber',
@@ -1332,7 +1363,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
       'Alasan Berhasil',
     ];
     const escape = (v: string | number) => `"${String(v).replace(/"/g, '""')}"`;
-    const rows = riskLogs.map((l) =>
+    const rows = visibleLogs.map((l) =>
       [
         formatLogDateID(l.date),
         l.habitName,
@@ -1358,7 +1389,15 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'evaluasi-risiko-rpn-ap.csv';
+    const slug =
+      logScope === 'selected'
+        ? activeSourceName
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '')
+            .slice(0, 40)
+        : '';
+    a.download = slug ? `evaluasi-risiko-${slug}.csv` : 'evaluasi-risiko-rpn-ap.csv';
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1400,6 +1439,120 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
   const simStyle = CATEGORY_STYLE[simResult.newFmea.rpnCategory];
   const windowLabel =
     tempWindowMin === 60 ? '1 jam' : tempWindowMin === 720 ? '12 jam' : '24 jam';
+
+  const displayGroups =
+    logScope === 'selected'
+      ? [
+          {
+            key: activeSourceKey || 'selected',
+            kind: sourceMode,
+            sourceId: activeSourceId || '',
+            title: activeSourceName,
+            logs: visibleLogs,
+            trendLogs,
+            topFailureReasons,
+            topSuccessReasons,
+          },
+        ]
+      : logGroups;
+
+  const renderGroupSummary = (
+    groupTrendLogs: HabitRiskLogEntry[],
+    groupFailReasons: { label: string; count: number }[],
+    groupSuccessReasons: { label: string; count: number }[]
+  ) => {
+    if (
+      groupTrendLogs.length < 2 &&
+      groupFailReasons.length === 0 &&
+      groupSuccessReasons.length === 0
+    ) {
+      return null;
+    }
+    return (
+      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] gap-3">
+        {groupTrendLogs.length >= 2 && (
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2">
+            <p className="text-[11px] font-semibold text-[#374151] dark:text-[#D1D5DB]">
+              Tren Skor RPN ({groupTrendLogs.length} snapshot terakhir)
+            </p>
+            <div className="flex items-end gap-1.5 h-20 pt-2">
+              {groupTrendLogs.map((log) => {
+                const hasRpn = log.rpn !== undefined;
+                const barColor = hasRpn
+                  ? log.rpn! >= 200
+                    ? 'bg-[#DE4C3A]'
+                    : log.rpn! >= 100
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
+                  : CATEGORY_STYLE[log.category].bar;
+                const heightPct = hasRpn
+                  ? Math.max(10, Math.min(100, (log.rpn! / 1000) * 100))
+                  : Math.max(10, Math.min(100, (log.riskScore / 10) * 100));
+                return (
+                  <div
+                    key={log.id}
+                    title={
+                      hasRpn
+                        ? `${log.label || log.habitName}: RPN ${log.rpn} · AP ${log.actionPriority || '-'}`
+                        : `${log.label || log.habitName}`
+                    }
+                    className="flex-1 flex flex-col items-center gap-1 h-full justify-end min-w-0"
+                  >
+                    <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums leading-none">
+                      {hasRpn ? log.rpn : '-'}
+                    </span>
+                    <div
+                      className={`w-full rounded-t-md transition-all ${barColor}`}
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {(groupFailReasons.length > 0 || groupSuccessReasons.length > 0) && (
+          <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2.5 text-xs">
+            {groupFailReasons.length > 0 && (
+              <div>
+                <p className="text-[11px] font-semibold text-[#C93F2E] dark:text-[#FCA5A5] mb-1">
+                  Alasan terganggu paling sering
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {groupFailReasons.map((r) => (
+                    <span
+                      key={r.label}
+                      className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1E1F22] border border-[#E5E7EB] dark:border-[#34363C] text-[11px] text-[#374151] dark:text-[#D1D5DB]"
+                    >
+                      {r.label} ({r.count}×)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {groupSuccessReasons.length > 0 && (
+              <div>
+                <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">
+                  Faktor berhasil paling sering
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {groupSuccessReasons.map((r) => (
+                    <span
+                      key={r.label}
+                      className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1E1F22] border border-[#E5E7EB] dark:border-[#34363C] text-[11px] text-[#374151] dark:text-[#D1D5DB]"
+                    >
+                      {r.label} ({r.count}×)
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div className="space-y-5">
@@ -2462,14 +2615,20 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
                 <h3 className="text-xs font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
                   Kejadian Sementara Tersimpan Hari Ini ({todayTempEvents.length})
                 </h3>
-                {onClearTempRiskEventsForDate && (
+                {(onDeleteTempRiskEvent || onClearTempRiskEventsForDate) && (
                   <button
                     type="button"
-                    onClick={() => onClearTempRiskEventsForDate(todayKey)}
+                    onClick={() => {
+                      if (onDeleteTempRiskEvent) {
+                        todayTempEvents.forEach((evt) => onDeleteTempRiskEvent(evt.id));
+                      } else if (onClearTempRiskEventsForDate) {
+                        onClearTempRiskEventsForDate(todayKey);
+                      }
+                    }}
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#C93F2E] dark:hover:text-[#FCA5A5] cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>Hapus Semua</span>
+                    <span>Hapus ({todayTempEvents.length})</span>
                   </button>
                 )}
               </div>
@@ -2775,8 +2934,11 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             Simpan Snapshot Evaluasi
           </h2>
           <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
-            Catat hasil RPN &amp; AP saat ini beserta catatan penyebab untuk melacak perkembangan
-            Anda dari waktu ke waktu.
+            Disimpan khusus untuk{' '}
+            <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
+              {sourceMode === 'goal' ? 'Tujuan' : 'Kebiasaan'}: {activeSourceName}
+            </strong>{' '}
+            — tidak digabung dengan tujuan atau kebiasaan lain.
           </p>
         </div>
 
@@ -2833,16 +2995,28 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
         </div>
       </section>
 
-      {/* 6. Saved Evaluation Logs + Trend & Insights */}
+      {/* 6. Saved Evaluation Logs + Trend & Insights (separated per Tujuan / Kebiasaan) */}
       <section className="rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22] p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6]">
               Riwayat Evaluasi Risiko ({visibleLogs.length})
             </h2>
             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5">
-              Tersimpan lokal per profil di browser ini. Ketuk ikon pensil untuk mengubah nilai S,
-              O, atau D.
+              {logScope === 'selected' ? (
+                <>
+                  Khusus untuk{' '}
+                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">
+                    {sourceMode === 'goal' ? 'Tujuan' : 'Kebiasaan'}: {activeSourceName}
+                  </strong>
+                  . Ketuk ikon pensil untuk mengubah nilai S, O, atau D.
+                </>
+              ) : (
+                <>
+                  Dikelompokkan terpisah per tujuan &amp; kebiasaan ({logGroups.length} kelompok)
+                  agar catatan dan grafik tidak tergabung.
+                </>
+              )}
             </p>
           </div>
 
@@ -2850,18 +3024,10 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
             <div className="inline-flex rounded-lg border border-[#E5E7EB] dark:border-[#34363C] bg-[#FAFAFB] dark:bg-[#18191A] p-0.5">
               <button
                 type="button"
-                onClick={() => setLogScope('all')}
-                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
-                  logScope === 'all'
-                    ? 'bg-white dark:bg-[#26282C] text-[#1F2329] dark:text-[#F3F4F6] shadow-2xs'
-                    : 'text-[#6B7280] dark:text-[#9CA3AF]'
-                }`}
-              >
-                Semua
-              </button>
-              <button
-                type="button"
-                onClick={() => setLogScope('selected')}
+                onClick={() => {
+                  setLogScope('selected');
+                  setConfirmClearAll(false);
+                }}
                 className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
                   logScope === 'selected'
                     ? 'bg-white dark:bg-[#26282C] text-[#1F2329] dark:text-[#F3F4F6] shadow-2xs'
@@ -2870,9 +3036,23 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
               >
                 Terpilih
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLogScope('all');
+                  setConfirmClearAll(false);
+                }}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium cursor-pointer ${
+                  logScope === 'all'
+                    ? 'bg-white dark:bg-[#26282C] text-[#1F2329] dark:text-[#F3F4F6] shadow-2xs'
+                    : 'text-[#6B7280] dark:text-[#9CA3AF]'
+                }`}
+              >
+                Semua ({riskLogs.length})
+              </button>
             </div>
 
-            {riskLogs.length > 0 && (
+            {visibleLogs.length > 0 && (
               <>
                 <button
                   type="button"
@@ -2887,12 +3067,23 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
                     <button
                       type="button"
                       onClick={() => {
-                        onClearAllLogs();
+                        if (logScope === 'selected') {
+                          if (onDeleteLogsByIds) {
+                            onDeleteLogsByIds(
+                              visibleLogs.map((l) => l.id),
+                              activeSourceName
+                            );
+                          } else {
+                            visibleLogs.forEach((l) => onDeleteLog(l.id));
+                          }
+                        } else {
+                          onClearAllLogs();
+                        }
                         setConfirmClearAll(false);
                       }}
                       className="px-2.5 py-1.5 rounded-lg bg-[#DE4C3A] text-white text-[11px] font-semibold cursor-pointer"
                     >
-                      Ya, Hapus
+                      {logScope === 'selected' ? 'Ya, Hapus Pilihan' : 'Ya, Hapus Semua'}
                     </button>
                     <button
                       type="button"
@@ -2909,7 +3100,7 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
                     className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-[11px] font-medium text-[#6B7280] hover:text-[#C93F2E] hover:border-[#DE4C3A]/40 cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    <span>Hapus Semua</span>
+                    <span>{logScope === 'selected' ? 'Hapus Pilihan' : 'Hapus Semua'}</span>
                   </button>
                 )}
               </>
@@ -2917,99 +3108,96 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
           </div>
         </div>
 
-        {visibleLogs.length > 0 && (
-          <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)] gap-3">
-            {trendLogs.length >= 2 && (
-              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2">
-                <p className="text-[11px] font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                  Tren Skor RPN ({trendLogs.length} snapshot terakhir)
-                </p>
-                <div className="flex items-end gap-1.5 h-20 pt-2">
-                  {trendLogs.map((log) => {
-                    const hasRpn = log.rpn !== undefined;
-                    const barColor = hasRpn
-                      ? log.rpn! >= 200
-                        ? 'bg-[#DE4C3A]'
-                        : log.rpn! >= 100
-                        ? 'bg-amber-500'
-                        : 'bg-emerald-500'
-                      : CATEGORY_STYLE[log.category].bar;
-                    const heightPct = hasRpn
-                      ? Math.max(10, Math.min(100, (log.rpn! / 1000) * 100))
-                      : Math.max(10, Math.min(100, (log.riskScore / 10) * 100));
-                    return (
-                      <div
-                        key={log.id}
-                        title={
-                          hasRpn
-                            ? `${log.label || log.habitName}: RPN ${log.rpn} · AP ${log.actionPriority || '-'}`
-                            : `${log.label || log.habitName}`
-                        }
-                        className="flex-1 flex flex-col items-center gap-1 h-full justify-end min-w-0"
-                      >
-                        <span className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums leading-none">
-                          {hasRpn ? log.rpn : '-'}
-                        </span>
-                        <div
-                          className={`w-full rounded-t-md transition-all ${barColor}`}
-                          style={{ height: `${heightPct}%` }}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {(topFailureReasons.length > 0 || topSuccessReasons.length > 0) && (
-              <div className="rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB] dark:bg-[#18191A] p-3.5 space-y-2.5 text-xs">
-                {topFailureReasons.length > 0 && (
-                  <div>
-                    <p className="text-[11px] font-semibold text-[#C93F2E] dark:text-[#FCA5A5] mb-1">
-                      Alasan terganggu paling sering
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {topFailureReasons.map((r) => (
-                        <span
-                          key={r.label}
-                          className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1E1F22] border border-[#E5E7EB] dark:border-[#34363C] text-[11px] text-[#374151] dark:text-[#D1D5DB]"
-                        >
-                          {r.label} ({r.count}×)
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {topSuccessReasons.length > 0 && (
-                  <div>
-                    <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 mb-1">
-                      Faktor berhasil paling sering
-                    </p>
-                    <div className="flex flex-wrap gap-1.5">
-                      {topSuccessReasons.map((r) => (
-                        <span
-                          key={r.label}
-                          className="px-2 py-0.5 rounded-md bg-white dark:bg-[#1E1F22] border border-[#E5E7EB] dark:border-[#34363C] text-[11px] text-[#374151] dark:text-[#D1D5DB]"
-                        >
-                          {r.label} ({r.count}×)
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
+        {visibleLogs.length === 0 ? (
+          <div className="py-6 text-center space-y-2">
+            <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+              {logScope === 'selected' ? (
+                <>
+                  Belum ada catatan evaluasi untuk{' '}
+                  <strong className="text-[#1F2329] dark:text-[#F3F4F6]">{activeSourceName}</strong>.
+                  Catatan dari tujuan atau kebiasaan lain tidak digabung di sini.
+                </>
+              ) : (
+                <>
+                  Belum ada snapshot evaluasi tersimpan. Tekan <strong>Simpan Snapshot</strong> di
+                  atas untuk mulai melacak tren RPN &amp; AP Anda.
+                </>
+              )}
+            </p>
+            {logScope === 'selected' && riskLogs.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setLogScope('all')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#E5E7EB] dark:border-[#34363C] text-[11px] font-medium text-[#1E3A5F] dark:text-sky-300 hover:bg-[#F5F6F8] dark:hover:bg-[#26282C] cursor-pointer"
+              >
+                Lihat {riskLogs.length} catatan di tujuan/kebiasaan lain (terpisah)
+              </button>
             )}
           </div>
-        )}
-
-        {visibleLogs.length === 0 ? (
-          <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] py-6 text-center">
-            Belum ada snapshot evaluasi tersimpan. Tekan <strong>Simpan Snapshot</strong> di atas
-            untuk mulai melacak tren RPN &amp; AP Anda.
-          </p>
         ) : (
-          <div className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] rounded-xl border border-[#E5E7EB] dark:border-[#2E3035]">
-            {visibleLogs.map((log) => {
+          <div className="space-y-4">
+            {displayGroups.map((group) => (
+              <div
+                key={group.key}
+                className={
+                  logScope === 'all'
+                    ? 'rounded-2xl border border-[#E5E7EB] dark:border-[#2E3035] bg-[#FAFAFB]/60 dark:bg-[#18191A]/60 p-3.5 sm:p-4 space-y-3'
+                    : 'space-y-3'
+                }
+              >
+                {logScope === 'all' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-semibold shrink-0 ${
+                          group.kind === 'goal'
+                            ? 'bg-[#EEF2F7] text-[#1E3A5F] dark:bg-sky-950/50 dark:text-sky-300'
+                            : 'bg-[#FFF3F1] text-[#C93F2E] dark:bg-[#2F1D1B] dark:text-[#FCA5A5]'
+                        }`}
+                      >
+                        {group.kind === 'goal' ? (
+                          <Target className="w-3 h-3" />
+                        ) : (
+                          <Flame className="w-3 h-3" />
+                        )}
+                        <span>{group.kind === 'goal' ? 'Tujuan' : 'Kebiasaan'}</span>
+                      </span>
+                      <h3 className="text-xs sm:text-sm font-semibold text-[#1F2329] dark:text-[#F3F4F6] truncate">
+                        {group.title}
+                      </h3>
+                      <span className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] shrink-0 tabular-nums">
+                        ({group.logs.length})
+                      </span>
+                    </div>
+                    {((group.kind === 'goal' && goals.some((g) => g.id === group.sourceId)) ||
+                      (group.kind === 'habit' && habits.some((h) => h.id === group.sourceId))) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSourceMode(group.kind);
+                          if (group.kind === 'goal') {
+                            setSelectedGoalId(group.sourceId);
+                          } else {
+                            setSelectedHabitId(group.sourceId);
+                          }
+                          setLogScope('selected');
+                        }}
+                        className="text-[11px] font-semibold text-[#1E3A5F] dark:text-sky-300 hover:underline cursor-pointer shrink-0"
+                      >
+                        Fokus ke sini
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {renderGroupSummary(
+                  group.trendLogs,
+                  group.topFailureReasons,
+                  group.topSuccessReasons
+                )}
+
+                <div className="divide-y divide-[#F0F1F4] dark:divide-[#2A2C31] rounded-xl border border-[#E5E7EB] dark:border-[#2E3035] bg-white dark:bg-[#1E1F22]">
+                  {group.logs.map((log) => {
               const isEditing = editingLogId === log.id;
 
               if (isEditing) {
@@ -3807,6 +3995,9 @@ Kembalikan HANYA JSON valid dengan properti: transcript, severity (integer 1-10)
                 </div>
               );
             })}
+                </div>
+              </div>
+            ))}
           </div>
         )}
       </section>

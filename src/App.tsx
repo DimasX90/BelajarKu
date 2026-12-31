@@ -1161,6 +1161,19 @@ export default function App() {
     notify('Snapshot Dihapus', 'Catatan evaluasi dihapus dari riwayat.', 'info');
   };
 
+  const handleDeleteRiskLogsByIds = (logIds: string[], scopeLabel?: string) => {
+    if (logIds.length === 0) return;
+    const idSet = new Set(logIds);
+    setRiskLogs((prev) => prev.filter((log) => !idSet.has(log.id)));
+    notify(
+      'Catatan Dibersihkan',
+      scopeLabel
+        ? `${logIds.length} snapshot untuk "${scopeLabel}" telah dihapus.`
+        : `${logIds.length} snapshot evaluasi telah dihapus.`,
+      'info'
+    );
+  };
+
   const handleClearAllRiskLogs = () => {
     setRiskLogs([]);
     notify('Riwayat Dibersihkan', 'Semua snapshot evaluasi profil ini telah dihapus.', 'info');
@@ -1684,6 +1697,7 @@ export default function App() {
                   onSaveRiskLog={handleSaveRiskLog}
                   onUpdateRiskLog={handleUpdateRiskLog}
                   onDeleteRiskLog={handleDeleteRiskLog}
+                  onDeleteRiskLogsByIds={handleDeleteRiskLogsByIds}
                   onClearAllRiskLogs={handleClearAllRiskLogs}
                   tempRiskBoost={tempRiskBoost}
                   onActivateTempRiskBoost={(boost) => {
