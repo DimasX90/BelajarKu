@@ -333,8 +333,9 @@ export const PomodoroView: React.FC<PomodoroViewProps> = ({
               )}
             </div>
             <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-relaxed">
-              Tips Android: agar tidak dihentikan hemat baterai, atur baterai{' '}
-              <strong>BelajarKu / Chrome</strong> ke <strong>Tidak Dibatasi</strong>.
+              Membuka aplikasi lain (termasuk yang memutar audio) tidak menjeda timer. Tips Android:
+              atur baterai <strong>BelajarKu / Chrome</strong> ke <strong>Tidak Dibatasi</strong>{' '}
+              dan jangan diusap tutup agar alarm tetap berbunyi.
             </p>
           </div>
         </div>

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { HabitItem, ProfileId, TaskItem } from '../types/planner';
 import { calculatePomodoroPlan, getLocalDateKey } from '../utils/plannerLogic';
 import {
+  cancelScheduledPomodoroAlarm,
   playPomodoroChime,
+  resumeBackgroundAudioKeepAliveIfNeeded,
+  schedulePomodoroAlarm,
   startBackgroundAudioKeepAlive,
   startPomodoroAlarmLoop,
   stopBackgroundAudioKeepAlive,
@@ -11,6 +14,10 @@ import {
   unlockPomodoroAudio,
   updateBackgroundMediaPosition,
 } from '../utils/audio';
+import {
+  classifyPomodoroResume,
+  resolveBackgroundMediaAction,
+} from '../utils/pomodoroBackground';
 import {
   type AppNotificationPermission,
   getNotificationPermissionState,
@@ -116,10 +123,10 @@ function loadPersistedState(
     );
 
     if (isRunning && endTime !== null) {
-      const diffMs = endTime - Date.now();
-      if (diffMs > 0) {
-        secondsLeft = Math.ceil(diffMs / 1000);
-      } else if (Math.abs(diffMs) <= 30 * 60_000) {
+      const resume = classifyPomodoroResume(endTime, Date.now());
+      if (resume.status === 'running') {
+        secondsLeft = resume.secondsLeft;
+      } else if (resume.status === 'completed_recently') {
         // Timer just finished within the last 30 mins while app was closed/backgrounded
         secondsLeft = 0;
       } else {
@@ -266,6 +273,23 @@ export function usePomodoroTimer({
     }
   }, []);
 
+  const handleMediaAction = useCallback(
+    (action: 'play' | 'pause' | 'stop') => {
+      const decision = resolveBackgroundMediaAction({
+        isRunning: stateRef.current.isRunning,
+        isRinging: ringingPhaseRef.current !== null,
+        action,
+      });
+      if (decision === 'dismiss_alarm') {
+        dismissAlarm();
+      }
+    },
+    [dismissAlarm]
+  );
+
+  const ringingPhaseRef = useRef<PomodoroPhase | null>(ringingPhase);
+  ringingPhaseRef.current = ringingPhase;
+
   const getTargetLabel = useCallback((target: PomodoroTarget): string => {
     if (target.kind === 'task') {
       const t = tasksRef.current.find((item) => item.id === target.taskId);
@@ -296,6 +320,7 @@ export function usePomodoroTimer({
       const targetLabel = getTargetLabel(current.target);
 
       if (!current.isMuted) {
+        cancelScheduledPomodoroAlarm();
         setRingingPhase(finishedPhase);
         // Keep audio focus alive on Android until alarm ends or is dismissed
         startBackgroundAudioKeepAlive({
@@ -304,9 +329,9 @@ export function usePomodoroTimer({
               ? '🔔 Waktu Fokus Selesai!'
               : '🔔 Waktu Istirahat Selesai!',
           subtitle: `${targetLabel} · Ketuk Jeda/Stop untuk matikan alarm`,
-          onPlay: () => dismissAlarm(),
-          onPause: () => dismissAlarm(),
-          onStop: () => dismissAlarm(),
+          onPlay: () => handleMediaAction('play'),
+          onPause: () => handleMediaAction('pause'),
+          onStop: () => handleMediaAction('stop'),
         });
         startPomodoroAlarmLoop(false, () => {
           setRingingPhase(null);
@@ -315,6 +340,7 @@ export function usePomodoroTimer({
           }
         });
       } else {
+        cancelScheduledPomodoroAlarm();
         triggerHapticPulse(true);
         if (!current.autoTransition) {
           stopBackgroundAudioKeepAlive();
@@ -364,7 +390,7 @@ export function usePomodoroTimer({
         });
       }
     },
-    [dismissAlarm, getTargetLabel]
+    [handleMediaAction, getTargetLabel]
   );
 
   const toggleRun = useCallback(() => {
@@ -380,14 +406,17 @@ export function usePomodoroTimer({
       const nextEndTime = Date.now() + baseSeconds * 1000;
       completedEndTimeRef.current = null;
 
-      // Start silent audio keep-alive synchronously on user gesture for background reliability
+      // Pre-schedule Web Audio alarm directly inside the user gesture
+      schedulePomodoroAlarm(baseSeconds, current.isMuted, nextEndTime);
+
+      // Start silent audio keep-alive synchronously on user gesture for background reliability.
+      // Do NOT bind pause/stop to toggleRun/reset so another app stealing audio focus
+      // (YouTube, TikTok, WhatsApp voice notes) never silently pauses the Pomodoro timer.
       const phaseTitle =
         current.phase === 'focus' ? 'Fokus Belajar' : 'Istirahat Sejenak';
       startBackgroundAudioKeepAlive({
         title: `${phaseTitle} · Selesai ${formatFinishClock(nextEndTime)}`,
         subtitle: `${getTargetLabel(current.target)} · BelajarKu`,
-        onPlay: () => toggleRunRef.current(),
-        onPause: () => toggleRunRef.current(),
       });
 
       // Request notification permission on gesture if still default
@@ -404,6 +433,7 @@ export function usePomodoroTimer({
         secondsLeft: baseSeconds,
       }));
     } else {
+      cancelScheduledPomodoroAlarm();
       stopBackgroundAudioKeepAlive();
       setState((prev) => ({
         ...prev,
@@ -412,9 +442,6 @@ export function usePomodoroTimer({
       }));
     }
   }, [dismissAlarm, getTargetLabel]);
-
-  const toggleRunRef = useRef(toggleRun);
-  toggleRunRef.current = toggleRun;
 
   // Keep MediaSession & document.title synced while running
   useEffect(() => {
@@ -446,9 +473,6 @@ export function usePomodoroTimer({
       subtitle: `${getTargetLabel(state.target)} · BelajarKu`,
       durationSeconds: totalSec,
       elapsedSeconds: elapsedSec,
-      onPlay: () => toggleRunRef.current(),
-      onPause: () => toggleRunRef.current(),
-      onStop: () => resetTimerRef.current(),
     });
   }, [
     state.isRunning,
@@ -460,6 +484,18 @@ export function usePomodoroTimer({
     ringingPhase,
     getTargetLabel,
   ]);
+
+  // Keep pre-scheduled Web Audio alarm synced with active countdown & mute toggle
+  useEffect(() => {
+    if (ringingPhase) return;
+    if (!state.isRunning || state.endTime === null || state.isMuted) {
+      cancelScheduledPomodoroAlarm();
+      return;
+    }
+    const remainingSeconds = (state.endTime - Date.now()) / 1000;
+    if (remainingSeconds <= 0) return;
+    schedulePomodoroAlarm(remainingSeconds, false, state.endTime);
+  }, [state.isRunning, state.endTime, state.isMuted, ringingPhase]);
 
   useEffect(() => {
     if (!state.isRunning || state.endTime === null || ringingPhase) return;
@@ -576,6 +612,8 @@ export function usePomodoroTimer({
 
     const onWake = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        setNotificationPermission(getNotificationPermissionState());
+        resumeBackgroundAudioKeepAliveIfNeeded();
         checkAndSync();
       }
     };
@@ -664,9 +702,6 @@ export function usePomodoroTimer({
       secondsLeft: (prev.phase === 'focus' ? prev.focusMinutes : prev.breakMinutes) * 60,
     }));
   }, [dismissAlarm]);
-
-  const resetTimerRef = useRef(resetTimer);
-  resetTimerRef.current = resetTimer;
 
   const applyManualDurations = useCallback(
     (nextFocus: number, nextBreak: number) => {

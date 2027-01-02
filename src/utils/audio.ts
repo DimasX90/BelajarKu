@@ -1,6 +1,8 @@
 // Web Audio API Pomodoro alarm synthesizer, Vibration API helper,
 // and silent HTMLAudio + MediaSession keep-alive for background mobile/desktop timers.
 
+import { buildAlarmSchedulePlan } from './pomodoroBackground';
+
 let sharedAudioCtx: AudioContext | null = null;
 let activeAlarmIntervalId: number | null = null;
 let activeAlarmAutoStopId: number | null = null;
@@ -10,6 +12,10 @@ let cachedSilentWavUrl: string | null = null;
 let cachedAlarmWavUrl: string | null = null;
 let cachedAlarmLoopWavUrl: string | null = null;
 let isAlarmActive = false;
+let keepAliveActive = false;
+let scheduledAlarmKey: string | number | null = null;
+let scheduledOscillators: OscillatorNode[] = [];
+let scheduledGainNodes: GainNode[] = [];
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -172,6 +178,7 @@ export interface BackgroundMediaOptions {
 export function startBackgroundAudioKeepAlive(options: BackgroundMediaOptions): void {
   if (typeof window === 'undefined') return;
   try {
+    keepAliveActive = true;
     if (!silentKeepAliveAudio) {
       silentKeepAliveAudio = new Audio(getSilentWavDataUrl());
       silentKeepAliveAudio.loop = true;
@@ -199,16 +206,19 @@ export function startBackgroundAudioKeepAlive(options: BackgroundMediaOptions): 
         });
       }
       navigator.mediaSession.playbackState = 'playing';
-      navigator.mediaSession.setActionHandler('play', () => {
-        options.onPlay?.();
-      });
-      navigator.mediaSession.setActionHandler('pause', () => {
-        options.onPause?.();
-      });
+      navigator.mediaSession.setActionHandler(
+        'play',
+        options.onPlay ? () => options.onPlay?.() : null
+      );
+      navigator.mediaSession.setActionHandler(
+        'pause',
+        options.onPause ? () => options.onPause?.() : null
+      );
       try {
-        navigator.mediaSession.setActionHandler('stop', () => {
-          options.onStop?.();
-        });
+        navigator.mediaSession.setActionHandler(
+          'stop',
+          options.onStop ? () => options.onStop?.() : null
+        );
       } catch {
         // 'stop' action may not be supported on older browsers
       }
@@ -255,7 +265,28 @@ export function updateBackgroundMediaPosition(
   }
 }
 
+export function resumeBackgroundAudioKeepAliveIfNeeded(): void {
+  if (typeof window === 'undefined' || !keepAliveActive) return;
+  try {
+    if (silentKeepAliveAudio && silentKeepAliveAudio.paused) {
+      const p = silentKeepAliveAudio.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {});
+      }
+    }
+    if (sharedAudioCtx && sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    if ('mediaSession' in navigator) {
+      navigator.mediaSession.playbackState = 'playing';
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export function stopBackgroundAudioKeepAlive(): void {
+  keepAliveActive = false;
   if (typeof window === 'undefined') return;
   try {
     if (silentKeepAliveAudio) {
@@ -448,8 +479,109 @@ export function triggerHapticPulse(muted: boolean): void {
   }
 }
 
+export function cancelScheduledPomodoroAlarm(): void {
+  scheduledAlarmKey = null;
+  for (const osc of scheduledOscillators) {
+    try {
+      osc.stop();
+    } catch {
+      // Oscillator may have already ended or never started
+    }
+    try {
+      osc.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+  scheduledOscillators = [];
+
+  for (const gain of scheduledGainNodes) {
+    try {
+      gain.disconnect();
+    } catch {
+      // ignore
+    }
+  }
+  scheduledGainNodes = [];
+}
+
+/**
+ * Pre-schedules the Pomodoro bell chime directly on the Web Audio rendering thread
+ * anchored to AudioContext.currentTime. Unlike JS setTimeout/setInterval, pre-scheduled
+ * audio nodes can fire on time even while the browser throttles background JS.
+ */
+export function schedulePomodoroAlarm(
+  delaySeconds: number,
+  muted: boolean,
+  scheduleKey?: string | number
+): void {
+  if (typeof window === 'undefined') return;
+  if (
+    !muted &&
+    scheduleKey !== undefined &&
+    scheduledAlarmKey === scheduleKey &&
+    scheduledOscillators.length > 0
+  ) {
+    return;
+  }
+
+  cancelScheduledPomodoroAlarm();
+  const plan = buildAlarmSchedulePlan(delaySeconds, muted);
+  if (!plan.shouldSchedule) return;
+
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+
+    const baseTime = ctx.currentTime;
+    const chimeNotes = [
+      { freq: 523.25, start: 0, duration: 0.32 },
+      { freq: 659.25, start: 0.14, duration: 0.32 },
+      { freq: 783.99, start: 0.28, duration: 0.36 },
+      { freq: 1046.5, start: 0.44, duration: 0.65 },
+    ];
+
+    const newOscs: OscillatorNode[] = [];
+    const newGains: GainNode[] = [];
+
+    for (const offset of plan.chimeStartOffsetsSeconds) {
+      const chimeStart = baseTime + offset;
+      for (const note of chimeNotes) {
+        const startAt = chimeStart + note.start;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(note.freq, startAt);
+
+        gain.gain.setValueAtTime(0.0001, startAt);
+        gain.gain.exponentialRampToValueAtTime(0.34, startAt + 0.025);
+        gain.gain.exponentialRampToValueAtTime(0.0001, startAt + note.duration);
+
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+
+        osc.start(startAt);
+        osc.stop(startAt + note.duration + 0.03);
+
+        newOscs.push(osc);
+        newGains.push(gain);
+      }
+    }
+
+    scheduledOscillators = newOscs;
+    scheduledGainNodes = newGains;
+    scheduledAlarmKey = scheduleKey ?? null;
+  } catch {
+    cancelScheduledPomodoroAlarm();
+  }
+}
+
 export function stopPomodoroAlarmLoop(): void {
   isAlarmActive = false;
+  cancelScheduledPomodoroAlarm();
   if (typeof window === 'undefined') return;
   if (activeAlarmIntervalId !== null) {
     window.clearInterval(activeAlarmIntervalId);
